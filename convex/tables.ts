@@ -1,0 +1,373 @@
+import { ConvexError, v } from "convex/values";
+import { mutation, query } from "./_generated/server";
+import {
+  generateOpaqueToken,
+  generateReference,
+  requireProfile,
+  requireRestaurantPermission,
+  writeAuditLog,
+} from "./lib/auth";
+
+/**
+ * Creates a physical restaurant table with a secure, non-guessable opaque QR token.
+ * No credentials or sensitive data are ever encoded in the QR code.
+ */
+export const createTable = mutation({
+  args: {
+    restaurantId: v.id("restaurants"),
+    tableNumber: v.string(),
+    label: v.optional(v.string()),
+    capacity: v.number(),
+  },
+  handler: async (ctx, args) => {
+    await requireRestaurantPermission(ctx, args.restaurantId, "canManageTables");
+    const now = Date.now();
+    const qrToken = generateOpaqueToken("choppay_tbl");
+
+    const tableId = await ctx.db.insert("restaurant_tables", {
+      restaurantId: args.restaurantId,
+      tableNumber: args.tableNumber.trim(),
+      label: args.label?.trim(),
+      capacity: Math.max(1, args.capacity),
+      qrToken,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    return await ctx.db.get(tableId);
+  },
+});
+
+export const listRestaurantTables = query({
+  args: { restaurantId: v.id("restaurants") },
+  handler: async (ctx, args) => {
+    await requireRestaurantPermission(ctx, args.restaurantId, "canManageTables");
+    const tables = await ctx.db
+      .query("restaurant_tables")
+      .withIndex("by_restaurant", (q) => q.eq("restaurantId", args.restaurantId))
+      .collect();
+
+    return await Promise.all(
+      tables.map(async (table) => {
+        const activeSession = await ctx.db
+          .query("table_sessions")
+          .withIndex("by_table", (q) => q.eq("tableId", table._id))
+          .filter((q) =>
+            q.or(
+              q.eq(q.field("status"), "open"),
+              q.eq(q.field("status"), "partially_paid")
+            )
+          )
+          .first();
+
+        return {
+          ...table,
+          activeSession,
+        };
+      })
+    );
+  },
+});
+
+/**
+ * Validates a scanned table QR token on the backend and loads the restaurant,
+ * menu items, and active table session + current outstanding bill.
+ */
+export const validateTableQr = query({
+  args: { qrToken: v.string() },
+  handler: async (ctx, args) => {
+    const cleanToken = args.qrToken.trim();
+    const table = await ctx.db
+      .query("restaurant_tables")
+      .withIndex("by_qr_token", (q) => q.eq("qrToken", cleanToken))
+      .unique();
+
+    if (!table || !table.isActive) {
+      throw new ConvexError("INVALID_QR: This table QR code is invalid or inactive.");
+    }
+
+    const restaurant = await ctx.db.get(table.restaurantId);
+    if (!restaurant || restaurant.verificationStatus !== "approved") {
+      throw new ConvexError(
+        "RESTAURANT_UNAVAILABLE: This restaurant is not currently active on ChopPay."
+      );
+    }
+
+    const activeSession = await ctx.db
+      .query("table_sessions")
+      .withIndex("by_table", (q) => q.eq("tableId", table._id))
+      .filter((q) =>
+        q.or(
+          q.eq(q.field("status"), "open"),
+          q.eq(q.field("status"), "partially_paid"),
+          q.eq(q.field("status"), "paid")
+        )
+      )
+      .first();
+
+    let sessionItems: Array<Record<string, unknown>> = [];
+    let sessionPayments: Array<Record<string, unknown>> = [];
+
+    if (activeSession) {
+      sessionItems = await ctx.db
+        .query("table_order_items")
+        .withIndex("by_session", (q) => q.eq("tableSessionId", activeSession._id))
+        .collect();
+      sessionPayments = await ctx.db
+        .query("payments")
+        .withIndex("by_table_session", (q) => q.eq("tableSessionId", activeSession._id))
+        .collect();
+    }
+
+    const menuItems = await ctx.db
+      .query("food_items")
+      .withIndex("by_restaurant_and_available", (q) =>
+        q
+          .eq("restaurantId", restaurant._id)
+          .eq("isAvailable", true)
+          .eq("isArchived", false)
+      )
+      .collect();
+
+    return {
+      restaurant,
+      table,
+      activeSession,
+      sessionItems,
+      sessionPayments,
+      menuItems: menuItems.filter((m) => !m.isSoldOut),
+    };
+  },
+});
+
+export const openTableSession = mutation({
+  args: {
+    tableId: v.id("restaurant_tables"),
+  },
+  handler: async (ctx, args) => {
+    const profile = await requireProfile(ctx);
+    const table = await ctx.db.get(args.tableId);
+    if (!table || !table.isActive) {
+      throw new ConvexError("NOT_FOUND: Table not found.");
+    }
+
+    const restaurant = await ctx.db.get(table.restaurantId);
+    if (!restaurant) throw new ConvexError("NOT_FOUND: Restaurant not found.");
+
+    const existing = await ctx.db
+      .query("table_sessions")
+      .withIndex("by_table", (q) => q.eq("tableId", table._id))
+      .filter((q) =>
+        q.or(
+          q.eq(q.field("status"), "open"),
+          q.eq(q.field("status"), "partially_paid")
+        )
+      )
+      .first();
+
+    if (existing) return existing;
+
+    const now = Date.now();
+    const sessionId = await ctx.db.insert("table_sessions", {
+      restaurantId: restaurant._id,
+      tableId: table._id,
+      openedByProfileId: profile._id,
+      sessionCode: generateReference("TBL"),
+      status: "open",
+      currencyCode: restaurant.currencyCode,
+      totalAmountMinor: 0,
+      paidAmountMinor: 0,
+      outstandingAmountMinor: 0,
+      allowsPartialPayment: restaurant.allowsPartialTablePayment,
+      version: 1,
+      openedAt: now,
+      updatedAt: now,
+    });
+
+    return await ctx.db.get(sessionId);
+  },
+});
+
+/**
+ * Adds a customer or restaurant-staff order onto an active table session,
+ * atomically updating the outstanding bill.
+ */
+export const addTableOrder = mutation({
+  args: {
+    tableId: v.id("restaurant_tables"),
+    placedByRole: v.union(v.literal("customer"), v.literal("staff")),
+    items: v.array(
+      v.object({
+        foodItemId: v.id("food_items"),
+        quantity: v.number(),
+        specialInstructions: v.optional(v.string()),
+      })
+    ),
+    notes: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const profile = await requireProfile(ctx);
+    const table = await ctx.db.get(args.tableId);
+    if (!table || !table.isActive) {
+      throw new ConvexError("NOT_FOUND: Table not found.");
+    }
+
+    if (args.placedByRole === "staff") {
+      await requireRestaurantPermission(ctx, table.restaurantId, "canManageTables");
+    }
+
+    if (args.items.length === 0) {
+      throw new ConvexError("VALIDATION_ERROR: Select at least one meal.");
+    }
+
+    const restaurant = await ctx.db.get(table.restaurantId);
+    if (!restaurant) throw new ConvexError("NOT_FOUND: Restaurant not found.");
+
+    const now = Date.now();
+    let session = await ctx.db
+      .query("table_sessions")
+      .withIndex("by_table", (q) => q.eq("tableId", table._id))
+      .filter((q) =>
+        q.or(
+          q.eq(q.field("status"), "open"),
+          q.eq(q.field("status"), "partially_paid")
+        )
+      )
+      .first();
+
+    if (!session) {
+      const sessionId = await ctx.db.insert("table_sessions", {
+        restaurantId: restaurant._id,
+        tableId: table._id,
+        openedByProfileId: profile._id,
+        sessionCode: generateReference("TBL"),
+        status: "open",
+        currencyCode: restaurant.currencyCode,
+        totalAmountMinor: 0,
+        paidAmountMinor: 0,
+        outstandingAmountMinor: 0,
+        allowsPartialPayment: restaurant.allowsPartialTablePayment,
+        version: 1,
+        openedAt: now,
+        updatedAt: now,
+      });
+      session = (await ctx.db.get(sessionId))!;
+    }
+
+    let orderSubtotalMinor = 0;
+    const snapshots = [];
+
+    for (const reqItem of args.items) {
+      if (!Number.isInteger(reqItem.quantity) || reqItem.quantity < 1) {
+        throw new ConvexError("VALIDATION_ERROR: Quantity must be >= 1.");
+      }
+      const food = await ctx.db.get(reqItem.foodItemId);
+      if (
+        !food ||
+        food.restaurantId !== restaurant._id ||
+        !food.isAvailable ||
+        food.isSoldOut ||
+        food.isArchived
+      ) {
+        throw new ConvexError(
+          `ITEM_UNAVAILABLE: "${food?.name ?? "Meal"}" is unavailable.`
+        );
+      }
+      const lineTotalMinor = food.priceMinor * reqItem.quantity;
+      orderSubtotalMinor += lineTotalMinor;
+      snapshots.push({
+        foodItemId: food._id,
+        itemNameSnapshot: food.name,
+        unitPriceMinorSnapshot: food.priceMinor,
+        quantity: reqItem.quantity,
+        addonsSnapshot: [],
+        lineTotalMinor,
+        specialInstructions: reqItem.specialInstructions?.trim(),
+      });
+    }
+
+    const tableOrderId = await ctx.db.insert("table_orders", {
+      tableSessionId: session._id,
+      restaurantId: restaurant._id,
+      tableId: table._id,
+      placedByProfileId: profile._id,
+      placedByRole: args.placedByRole,
+      status: args.placedByRole === "staff" ? "confirmed" : "pending",
+      subtotalMinor: orderSubtotalMinor,
+      notes: args.notes?.trim(),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    for (const snap of snapshots) {
+      await ctx.db.insert("table_order_items", {
+        tableOrderId,
+        tableSessionId: session._id,
+        ...snap,
+        createdAt: now,
+      });
+    }
+
+    const newTotal = session.totalAmountMinor + orderSubtotalMinor;
+    const newOutstanding = Math.max(0, newTotal - session.paidAmountMinor);
+
+    await ctx.db.patch(session._id, {
+      totalAmountMinor: newTotal,
+      outstandingAmountMinor: newOutstanding,
+      status: session.paidAmountMinor > 0 ? "partially_paid" : "open",
+      version: session.version + 1,
+      updatedAt: now,
+    });
+
+    return {
+      tableOrderId,
+      session: await ctx.db.get(session._id),
+    };
+  },
+});
+
+export const closeTableSession = mutation({
+  args: {
+    tableSessionId: v.id("table_sessions"),
+    forceCloseWithBalanceNote: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get(args.tableSessionId);
+    if (!session) throw new ConvexError("NOT_FOUND: Table session not found.");
+
+    const { profile } = await requireRestaurantPermission(
+      ctx,
+      session.restaurantId,
+      "canManageTables"
+    );
+
+    if (session.outstandingAmountMinor > 0 && !args.forceCloseWithBalanceNote?.trim()) {
+      throw new ConvexError(
+        "OUTSTANDING_BALANCE: This table still has an unpaid balance. Confirm a note to close manually."
+      );
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(session._id, {
+      status: "closed",
+      closedByProfileId: profile._id,
+      closedAt: now,
+      version: session.version + 1,
+      updatedAt: now,
+    });
+
+    await writeAuditLog(ctx, {
+      actorProfileId: profile._id,
+      action: "table_session.closed",
+      entityType: "table_sessions",
+      entityId: session._id,
+      metadata: {
+        outstandingAmountMinor: session.outstandingAmountMinor,
+        note: args.forceCloseWithBalanceNote,
+      },
+    });
+
+    return await ctx.db.get(session._id);
+  },
+});

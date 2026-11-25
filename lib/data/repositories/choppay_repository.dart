@@ -1,0 +1,573 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
+import '../../core/services/convex_client_service.dart';
+import '../models/choppay_models.dart';
+
+final convexClientProvider = Provider<ConvexClientService>((ref) {
+  return ConvexClientService();
+});
+
+final chopPayRepositoryProvider = Provider<ChopPayRepository>((ref) {
+  return ChopPayRepository(ref.watch(convexClientProvider));
+});
+
+/// Unified repository talking directly to the Convex backend when configured.
+/// Never hardcodes fake production data: when CONVEX_DEPLOYMENT_URL is unset,
+/// returns clearly-labelled empty/sandbox responses so developers know backend config is needed.
+class ChopPayRepository {
+  ChopPayRepository(this._convex);
+
+  final ConvexClientService _convex;
+  final _uuid = const Uuid();
+
+  bool get isBackendConnected => _convex.isConfigured;
+
+  void setAuthToken(String? token) => _convex.setAuthToken(token);
+
+  // ================= AUTH & PROFILES =================
+
+  Future<UserProfile> syncGoogleProfile({
+    String? fullName,
+    String? avatarUrl,
+  }) async {
+    final res = await _convex.mutation('profiles:syncGoogleProfile', {
+      if (fullName != null) 'fullName': fullName,
+      if (avatarUrl != null) 'avatarUrl': avatarUrl,
+    });
+    return UserProfile.fromJson(Map<String, dynamic>.from(res as Map));
+  }
+
+  Future<Map<String, dynamic>?> getCurrentProfileBundle() async {
+    final res = await _convex.query('profiles:getCurrentProfile');
+    if (res == null) return null;
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<UserProfile> completeCustomerOnboarding({
+    required String fullName,
+    String? phoneNumber,
+    required String defaultCity,
+    required String defaultDistrict,
+    required bool acceptedTerms,
+  }) async {
+    final res = await _convex.mutation('profiles:completeCustomerOnboarding', {
+      'fullName': fullName,
+      if (phoneNumber != null && phoneNumber.isNotEmpty) 'phoneNumber': phoneNumber,
+      'defaultCity': defaultCity,
+      'defaultDistrict': defaultDistrict,
+      'acceptedTerms': acceptedTerms,
+    });
+    return UserProfile.fromJson(Map<String, dynamic>.from(res as Map));
+  }
+
+  Future<Map<String, dynamic>> completeRestaurantOnboarding({
+    required String accountKind, // restaurant_owner | business
+    required String ownerFullName,
+    required String phoneNumber,
+    required bool acceptedTerms,
+    String? legalBusinessName,
+    String? tradingName,
+    String? registrationNumber,
+    String? businessAddress,
+    required String restaurantName,
+    required String restaurantDescription,
+    required String cuisineLabel,
+    required String restaurantAddress,
+    required String city,
+    required String district,
+    required String operatingHours,
+    required bool supportsDelivery,
+    required bool supportsDineIn,
+    required bool supportsPreOrder,
+  }) async {
+    final res = await _convex.mutation('profiles:completeRestaurantOnboarding', {
+      'accountKind': accountKind,
+      'ownerFullName': ownerFullName,
+      'phoneNumber': phoneNumber,
+      'acceptedTerms': acceptedTerms,
+      if (legalBusinessName != null && legalBusinessName.isNotEmpty)
+        'legalBusinessName': legalBusinessName,
+      if (tradingName != null && tradingName.isNotEmpty) 'tradingName': tradingName,
+      if (registrationNumber != null && registrationNumber.isNotEmpty)
+        'registrationNumber': registrationNumber,
+      if (businessAddress != null && businessAddress.isNotEmpty)
+        'businessAddress': businessAddress,
+      'restaurantName': restaurantName,
+      'restaurantDescription': restaurantDescription,
+      'cuisineLabel': cuisineLabel,
+      'restaurantAddress': restaurantAddress,
+      'city': city,
+      'district': district,
+      'operatingHours': operatingHours,
+      'supportsDelivery': supportsDelivery,
+      'supportsDineIn': supportsDineIn,
+      'supportsPreOrder': supportsPreOrder,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  // ================= DISCOVERY & MENUS =================
+
+  Future<Map<String, dynamic>> getCustomerHomeData({String? city}) async {
+    final res = await _convex.query('restaurants:getCustomerHomeData', {
+      if (city != null) 'city': city,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<List<RestaurantModel>> discoverRestaurants({
+    String? searchQuery,
+    String? city,
+    String? cuisine,
+    bool? supportsDelivery,
+    bool? supportsDineIn,
+    bool? supportsPreOrder,
+    bool? openOnly,
+    String? sortBy,
+  }) async {
+    final res = await _convex.query('restaurants:discoverRestaurants', {
+      if (searchQuery != null && searchQuery.isNotEmpty) 'searchQuery': searchQuery,
+      if (city != null && city != 'All') 'city': city,
+      if (cuisine != null && cuisine != 'All') 'cuisine': cuisine,
+      if (supportsDelivery == true) 'supportsDelivery': true,
+      if (supportsDineIn == true) 'supportsDineIn': true,
+      if (supportsPreOrder == true) 'supportsPreOrder': true,
+      if (openOnly == true) 'openOnly': true,
+      if (sortBy != null) 'sortBy': sortBy,
+    });
+    return (res as List)
+        .map((e) => RestaurantModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> getRestaurantDetails(String restaurantId) async {
+    final res = await _convex.query('restaurants:getRestaurantDetails', {
+      'restaurantId': restaurantId,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<bool> toggleFavourite(String restaurantId) async {
+    final res = await _convex.mutation('restaurants:toggleFavourite', {
+      'restaurantId': restaurantId,
+    });
+    return (res as Map)['isFavourite'] == true;
+  }
+
+  Future<List<RestaurantModel>> listFavourites() async {
+    final res = await _convex.query('restaurants:listFavourites');
+    return (res as List)
+        .map((e) => RestaurantModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> listAddresses() async {
+    final res = await _convex.query('profiles:listAddresses');
+    return (res as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<void> saveAddress({
+    required String label,
+    required String addressLine,
+    String? landmark,
+    required String city,
+    required String district,
+    String? phoneNumber,
+    bool isDefault = true,
+  }) async {
+    await _convex.mutation('profiles:saveAddress', {
+      'label': label,
+      'addressLine': addressLine,
+      if (landmark != null && landmark.isNotEmpty) 'landmark': landmark,
+      'city': city,
+      'district': district,
+      if (phoneNumber != null && phoneNumber.isNotEmpty) 'phoneNumber': phoneNumber,
+      'isDefault': isDefault,
+    });
+  }
+
+  Future<void> deleteAddress(String addressId) async {
+    await _convex.mutation('profiles:deleteAddress', {'addressId': addressId});
+  }
+
+  Future<List<Map<String, dynamic>>> listNotifications() async {
+    final res = await _convex.query('profiles:listNotifications');
+    return (res as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<void> markNotificationRead(String notificationId) async {
+    await _convex.mutation(
+      'profiles:markNotificationRead',
+      {'notificationId': notificationId},
+    );
+  }
+
+  Future<void> openTableSession(String tableId) async {
+    await _convex.mutation('tables:openTableSession', {'tableId': tableId});
+  }
+
+  Future<void> closeTableSession(
+    String tableSessionId, {
+    String? forceCloseWithBalanceNote,
+  }) async {
+    await _convex.mutation('tables:closeTableSession', {
+      'tableSessionId': tableSessionId,
+      if (forceCloseWithBalanceNote != null &&
+          forceCloseWithBalanceNote.isNotEmpty)
+        'forceCloseWithBalanceNote': forceCloseWithBalanceNote,
+    });
+  }
+
+  Future<List<PaymentRecordModel>> listRestaurantTransactions(
+    String restaurantId,
+  ) async {
+    final res = await _convex.query('payments:listRestaurantTransactions', {
+      'restaurantId': restaurantId,
+    });
+    return (res as List)
+        .map((e) => PaymentRecordModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<void> updateRestaurantSettings({
+    required String restaurantId,
+    bool? isOpenNow,
+    bool? supportsDelivery,
+    bool? supportsDineIn,
+    bool? supportsPreOrder,
+    bool? allowsPartialTablePayment,
+    int? deliveryFeeMinor,
+    String? operatingHours,
+  }) async {
+    await _convex.mutation('restaurants:updateRestaurantSettings', {
+      'restaurantId': restaurantId,
+      if (isOpenNow != null) 'isOpenNow': isOpenNow,
+      if (supportsDelivery != null) 'supportsDelivery': supportsDelivery,
+      if (supportsDineIn != null) 'supportsDineIn': supportsDineIn,
+      if (supportsPreOrder != null) 'supportsPreOrder': supportsPreOrder,
+      if (allowsPartialTablePayment != null)
+        'allowsPartialTablePayment': allowsPartialTablePayment,
+      if (deliveryFeeMinor != null) 'deliveryFeeMinor': deliveryFeeMinor,
+      if (operatingHours != null) 'operatingHours': operatingHours,
+    });
+  }
+
+  // ================= AI FOOD ASSISTANT =================
+
+  Future<Map<String, dynamic>> askFoodAssistant({
+    required String prompt,
+    String? conversationId,
+  }) async {
+    final res = await _convex.action('aiAssistant:askFoodAssistant', {
+      'prompt': prompt,
+      if (conversationId != null) 'conversationId': conversationId,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  // ================= CART & ORDERS =================
+
+  Future<void> addToCart({
+    required String restaurantId,
+    required String foodItemId,
+    required int quantity,
+    List<Map<String, dynamic>> selectedAddons = const [],
+    String? specialInstructions,
+    bool replaceExisting = false,
+  }) async {
+    await _convex.mutation('cart:addToCart', {
+      'restaurantId': restaurantId,
+      'foodItemId': foodItemId,
+      'quantity': quantity,
+      'selectedAddons': selectedAddons,
+      if (specialInstructions != null && specialInstructions.isNotEmpty)
+        'specialInstructions': specialInstructions,
+      'replaceExistingRestaurantCart': replaceExisting,
+    });
+  }
+
+  Future<OrderModel> createOrderFromCart({
+    required String orderType,
+    String? deliveryAddress,
+    String? deliveryCity,
+    String? deliveryInstructions,
+    String? contactPhone,
+    int? scheduledFor,
+    String? tableId,
+    String? tableSessionId,
+    String? promoCode,
+  }) async {
+    final res = await _convex.mutation('orders:createOrderFromCart', {
+      'orderType': orderType,
+      if (deliveryAddress != null) 'deliveryAddress': deliveryAddress,
+      if (deliveryCity != null) 'deliveryCity': deliveryCity,
+      if (deliveryInstructions != null) 'deliveryInstructions': deliveryInstructions,
+      if (contactPhone != null) 'contactPhone': contactPhone,
+      if (scheduledFor != null) 'scheduledFor': scheduledFor,
+      if (tableId != null) 'tableId': tableId,
+      if (tableSessionId != null) 'tableSessionId': tableSessionId,
+      if (promoCode != null && promoCode.isNotEmpty) 'promoCode': promoCode,
+    });
+    return OrderModel.fromJson(Map<String, dynamic>.from(res as Map));
+  }
+
+  Future<List<OrderModel>> listCustomerOrders() async {
+    final res = await _convex.query('orders:listCustomerOrders');
+    return (res as List)
+        .map((e) => OrderModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> getOrderDetails(String orderId) async {
+    final res = await _convex.query('orders:getOrderDetails', {'orderId': orderId});
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<void> submitReview({
+    required String orderId,
+    required int rating,
+    String? comment,
+  }) async {
+    await _convex.mutation('orders:submitReview', {
+      'orderId': orderId,
+      'rating': rating,
+      if (comment != null && comment.isNotEmpty) 'comment': comment,
+    });
+  }
+
+  // ================= QR & TABLE SESSIONS =================
+
+  Future<Map<String, dynamic>> validateTableQr(String qrToken) async {
+    final res = await _convex.query('tables:validateTableQr', {'qrToken': qrToken});
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> addTableOrder({
+    required String tableId,
+    required String placedByRole,
+    required List<Map<String, dynamic>> items,
+    String? notes,
+  }) async {
+    final res = await _convex.mutation('tables:addTableOrder', {
+      'tableId': tableId,
+      'placedByRole': placedByRole,
+      'items': items,
+      if (notes != null && notes.isNotEmpty) 'notes': notes,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  // ================= PAYMENTS (MONIME + DEV SIMULATOR) =================
+
+  Future<Map<String, dynamic>> getPaymentProviderConfig() async {
+    final res = await _convex.query('payments:getPaymentProviderConfig');
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> initiatePayment({
+    String? orderId,
+    String? tableSessionId,
+    int? requestedPartialAmountMinor,
+    required String paymentMethodLabel,
+    String? idempotencyKey,
+  }) async {
+    final res = await _convex.action('payments:initiatePayment', {
+      if (orderId != null) 'orderId': orderId,
+      if (tableSessionId != null) 'tableSessionId': tableSessionId,
+      if (requestedPartialAmountMinor != null)
+        'requestedPartialAmountMinor': requestedPartialAmountMinor,
+      'idempotencyKey': idempotencyKey ?? _uuid.v4(),
+      'paymentMethodLabel': paymentMethodLabel,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> completeSimulatedPayment({
+    required String transactionReference,
+    required String simulatedOutcome, // succeeded | failed | cancelled | pending
+  }) async {
+    final res = await _convex.mutation('payments:completeSimulatedPayment', {
+      'transactionReference': transactionReference,
+      'simulatedOutcome': simulatedOutcome,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> listCustomerPaymentsAndReceipts() async {
+    final res = await _convex.query('payments:listCustomerPaymentsAndReceipts');
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  // ================= RESTAURANT MANAGEMENT =================
+
+  Future<Map<String, dynamic>> getRestaurantDashboardMetrics(String restaurantId) async {
+    final res = await _convex.query('staff:getRestaurantDashboardMetrics', {
+      'restaurantId': restaurantId,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<List<OrderModel>> listRestaurantOrders(String restaurantId, {String? status}) async {
+    final res = await _convex.query('orders:listRestaurantOrders', {
+      'restaurantId': restaurantId,
+      if (status != null) 'status': status,
+    });
+    return (res as List)
+        .map((e) => OrderModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<void> updateOrderStatus({
+    required String orderId,
+    required String nextStatus,
+    String? reason,
+  }) async {
+    await _convex.mutation('orders:updateOrderStatus', {
+      'orderId': orderId,
+      'nextStatus': nextStatus,
+      if (reason != null && reason.isNotEmpty) 'reason': reason,
+    });
+  }
+
+  Future<void> upsertFoodItem({
+    required String restaurantId,
+    String? foodItemId,
+    required String categoryName,
+    required String name,
+    required String description,
+    required int priceMinor,
+    String? imageUrl,
+    required bool isAvailable,
+    required bool isSoldOut,
+  }) async {
+    await _convex.mutation('restaurants:upsertFoodItem', {
+      'restaurantId': restaurantId,
+      if (foodItemId != null) 'foodItemId': foodItemId,
+      'categoryName': categoryName,
+      'name': name,
+      'description': description,
+      'priceMinor': priceMinor,
+      if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+      'isAvailable': isAvailable,
+      'isSoldOut': isSoldOut,
+    });
+  }
+
+  Future<List<RestaurantTableModel>> listRestaurantTables(String restaurantId) async {
+    final res = await _convex.query('tables:listRestaurantTables', {
+      'restaurantId': restaurantId,
+    });
+    return (res as List)
+        .map((e) => RestaurantTableModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<RestaurantTableModel> createTable({
+    required String restaurantId,
+    required String tableNumber,
+    String? label,
+    required int capacity,
+  }) async {
+    final res = await _convex.mutation('tables:createTable', {
+      'restaurantId': restaurantId,
+      'tableNumber': tableNumber,
+      if (label != null && label.isNotEmpty) 'label': label,
+      'capacity': capacity,
+    });
+    return RestaurantTableModel.fromJson(Map<String, dynamic>.from(res as Map));
+  }
+
+  Future<void> inviteEmployee({
+    required String restaurantId,
+    required String inviteeEmail,
+    required String role,
+  }) async {
+    await _convex.mutation('staff:inviteEmployee', {
+      'restaurantId': restaurantId,
+      'inviteeEmail': inviteeEmail,
+      'role': role,
+    });
+  }
+
+  // ================= ADMIN =================
+
+  Future<Map<String, dynamic>> getAdminOverview() async {
+    final res = await _convex.query('admin:getAdminOverview');
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<List<RestaurantModel>> listAllRestaurantsForAdmin({String? statusFilter}) async {
+    final res = await _convex.query('admin:listAllRestaurantsForAdmin', {
+      if (statusFilter != null) 'statusFilter': statusFilter,
+    });
+    return (res as List)
+        .map((e) => RestaurantModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<void> reviewRestaurantVerification({
+    required String restaurantId,
+    required String decision,
+    String? notes,
+  }) async {
+    await _convex.mutation('admin:reviewRestaurantVerification', {
+      'restaurantId': restaurantId,
+      'decision': decision,
+      if (notes != null && notes.isNotEmpty) 'notes': notes,
+    });
+  }
+
+  Future<List<UserProfile>> listAllUsersForAdmin() async {
+    final res = await _convex.query('admin:listAllUsersForAdmin');
+    return (res as List)
+        .map((e) => UserProfile.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<void> updateUserStatusByAdmin({
+    required String profileId,
+    required String status,
+    String? reason,
+  }) async {
+    await _convex.mutation('admin:updateUserStatusByAdmin', {
+      'profileId': profileId,
+      'status': status,
+      if (reason != null && reason.isNotEmpty) 'reason': reason,
+    });
+  }
+
+  Future<List<PaymentRecordModel>> listAllTransactionsForAdmin({
+    String? statusFilter,
+  }) async {
+    final res = await _convex.query('admin:listAllTransactionsForAdmin', {
+      if (statusFilter != null && statusFilter != 'all')
+        'statusFilter': statusFilter,
+    });
+    return (res as List)
+        .map((e) => PaymentRecordModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> listAuditLogs() async {
+    final res = await _convex.query('admin:listAuditLogs');
+    return (res as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<void> upsertSystemCategory({
+    required String name,
+    required String iconName,
+    required int sortOrder,
+  }) async {
+    await _convex.mutation('admin:upsertSystemCategory', {
+      'name': name,
+      'iconName': iconName,
+      'sortOrder': sortOrder,
+    });
+  }
+}

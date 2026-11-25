@@ -1,0 +1,58 @@
+import 'package:google_sign_in/google_sign_in.dart';
+import '../constants/env_config.dart';
+
+class GoogleAuthResult {
+  const GoogleAuthResult({
+    required this.idToken,
+    required this.email,
+    required this.displayName,
+    this.photoUrl,
+  });
+
+  final String idToken;
+  final String email;
+  final String displayName;
+  final String? photoUrl;
+}
+
+/// Google OAuth ONLY authentication service.
+/// Strictly excludes Apple sign-in, Phone/SMS OTP login, and Facebook login.
+class GoogleAuthService {
+  GoogleAuthService()
+      : _googleSignIn = GoogleSignIn(
+          scopes: const ['email', 'profile', 'openid'],
+          serverClientId: EnvConfig.isGoogleOAuthConfigured
+              ? EnvConfig.googleWebClientId
+              : null,
+        );
+
+  final GoogleSignIn _googleSignIn;
+
+  Future<GoogleAuthResult?> signInWithGoogle() async {
+    final account = await _googleSignIn.signIn();
+    if (account == null) return null;
+
+    final auth = await account.authentication;
+    final idToken = auth.idToken;
+    if (idToken == null || idToken.isEmpty) {
+      throw StateError(
+        'Google OAuth did not return an ID Token. Ensure GOOGLE_WEB_CLIENT_ID is configured.',
+      );
+    }
+
+    return GoogleAuthResult(
+      idToken: idToken,
+      email: account.email,
+      displayName: account.displayName ?? account.email.split('@').first,
+      photoUrl: account.photoUrl,
+    );
+  }
+
+  Future<void> signOut() async {
+    try {
+      await _googleSignIn.signOut();
+    } catch (_) {
+      // Ignore sign-out errors on unsupported desktop test runners
+    }
+  }
+}

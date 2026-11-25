@@ -1,0 +1,32 @@
+name: choppay
+description: "ChopPay — AI-Powered Restaurant Ordering, Mobile Commerce & QR Payment App for Sierra Leone."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  flutter_riverpod: ^2.6.1
+  go_router: ^14.6.2
+  google_fonts: ^6.2.1
+  google_sign_in: ^6.2.2
+  http: ^1.2.2
+  shared_preferences: ^2.3.3
+  intl: ^0.19.0
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^6.0.2
+  url_launcher: ^6.3.1
+  cached_network_image: ^3.4.1
+  uuid: ^4.5.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

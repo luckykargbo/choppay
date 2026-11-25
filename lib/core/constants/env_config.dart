@@ -6,9 +6,10 @@
 class EnvConfig {
   EnvConfig._();
 
+  /// Public Convex deployment URL (safe to embed in mobile builds; overrideable via --dart-define).
   static const String convexDeploymentUrl = String.fromEnvironment(
     'CONVEX_DEPLOYMENT_URL',
-    defaultValue: '',
+    defaultValue: 'https://lovely-hedgehog-598.convex.cloud',
   );
 
   static const String googleWebClientId = String.fromEnvironment(

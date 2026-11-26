@@ -58,6 +58,25 @@ class AuthController extends StateNotifier<AuthState> {
   final GoogleAuthService _googleAuth;
   final ChopPayRepository _repo;
 
+  /// Attempts silent Google OAuth session restoration on app startup.
+  Future<void> tryRestoreSession() async {
+    final result = await _googleAuth.restoreSession();
+    if (result == null) return;
+    _repo.setAuthToken(result.idToken);
+    try {
+      final profile = await _repo.syncGoogleProfile(
+        fullName: result.displayName,
+        avatarUrl: result.photoUrl,
+      );
+      state = state.copyWith(
+        profile: profile,
+        selectedCity: profile.defaultCity,
+      );
+    } catch (_) {
+      // Keep user on public welcome screen if token expired or offline
+    }
+  }
+
   /// Sole authentication provider: Google OAuth -> verified Convex OIDC session.
   Future<bool> signInWithGoogle() async {
     state = state.copyWith(isLoading: true, clearError: true);

@@ -433,6 +433,19 @@ class ChopPayRepository {
     });
   }
 
+  Future<void> createFoodCategory({
+    required String restaurantId,
+    required String name,
+    String? description,
+  }) async {
+    await _convex.mutation('restaurants:createFoodCategory', {
+      'restaurantId': restaurantId,
+      'name': name,
+      if (description != null && description.isNotEmpty)
+        'description': description,
+    });
+  }
+
   Future<void> upsertFoodItem({
     required String restaurantId,
     String? foodItemId,

@@ -360,65 +360,142 @@ class _RestaurantMenuTab extends ConsumerStatefulWidget {
 }
 
 class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
-  Future<void> _openAddMealDialog() async {
+  Future<void> _openCategoryDialog() async {
     final nameCtrl = TextEditingController();
     final descCtrl = TextEditingController();
-    final priceCtrl = TextEditingController();
-    String category = 'Rice & Local';
-
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Add Menu Meal'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'Meal Name *'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: descCtrl,
-                decoration: const InputDecoration(labelText: 'Description *'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: priceCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                  labelText: 'Price (NLe) *',
-                  prefixText: 'NLe ',
-                ),
-              ),
-            ],
-          ),
+        title: const Text('Create Food Category'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(labelText: 'Category Name *'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: descCtrl,
+              decoration: const InputDecoration(labelText: 'Description (Optional)'),
+            ),
+          ],
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           ElevatedButton(
             onPressed: () async {
-              final priceVal = double.tryParse(priceCtrl.text.trim());
-              if (nameCtrl.text.trim().isEmpty || priceVal == null || priceVal <= 0) {
-                return;
-              }
-              await ref.read(chopPayRepositoryProvider).upsertFoodItem(
+              if (nameCtrl.text.trim().isEmpty) return;
+              await ref.read(chopPayRepositoryProvider).createFoodCategory(
                     restaurantId: widget.restaurantId,
-                    categoryName: category,
                     name: nameCtrl.text.trim(),
                     description: descCtrl.text.trim(),
-                    priceMinor: (priceVal * 100).round(),
-                    isAvailable: true,
-                    isSoldOut: false,
                   );
               if (!ctx.mounted) return;
               Navigator.pop(ctx);
-              if (mounted) setState(() {});
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Category "${nameCtrl.text.trim()}" created')),
+                );
+                setState(() {});
+              }
             },
-            child: const Text('Save Meal'),
+            child: const Text('Create'),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _openMealDialog({FoodItemModel? existing}) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final descCtrl = TextEditingController(text: existing?.description ?? '');
+    final priceCtrl = TextEditingController(
+      text: existing != null ? (existing.priceMinor / 100).toStringAsFixed(2) : '',
+    );
+    final imgCtrl = TextEditingController(text: existing?.imageUrl ?? '');
+    String category = existing?.categoryName ?? 'Rice & Local';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text(existing == null ? 'Add Menu Meal' : 'Edit Meal'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Meal Name *'),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: AppConstants.foodCategories.contains(category) &&
+                          category != 'All'
+                      ? category
+                      : 'Rice & Local',
+                  decoration: const InputDecoration(labelText: 'Category'),
+                  items: AppConstants.foodCategories
+                      .where((c) => c != 'All')
+                      .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setLocal(() => category = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: descCtrl,
+                  decoration: const InputDecoration(labelText: 'Description *'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: priceCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Price (NLe) *',
+                    prefixText: 'NLe ',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: imgCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Food Image URL (Optional)',
+                    hintText: 'https://...',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () async {
+                final priceVal = double.tryParse(priceCtrl.text.trim());
+                if (nameCtrl.text.trim().isEmpty || priceVal == null || priceVal <= 0) {
+                  return;
+                }
+                await ref.read(chopPayRepositoryProvider).upsertFoodItem(
+                      restaurantId: widget.restaurantId,
+                      foodItemId: existing?.id,
+                      categoryName: category,
+                      name: nameCtrl.text.trim(),
+                      description: descCtrl.text.trim(),
+                      priceMinor: (priceVal * 100).round(),
+                      imageUrl: imgCtrl.text.trim(),
+                      isAvailable: existing?.isAvailable ?? true,
+                      isSoldOut: existing?.isSoldOut ?? false,
+                    );
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                if (mounted) setState(() {});
+              },
+              child: const Text('Save Meal'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -427,11 +504,20 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
   Widget build(BuildContext context) {
     final repo = ref.watch(chopPayRepositoryProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Menu Management')),
+      appBar: AppBar(
+        title: const Text('Menu Management'),
+        actions: [
+          TextButton.icon(
+            onPressed: _openCategoryDialog,
+            icon: const Icon(Icons.category_outlined, size: 18),
+            label: const Text('Category'),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         backgroundColor: ChopPayColors.primaryGreen,
         foregroundColor: ChopPayColors.white,
-        onPressed: _openAddMealDialog,
+        onPressed: () => _openMealDialog(),
         icon: const Icon(Icons.add),
         label: const Text('Add Meal'),
       ),
@@ -457,17 +543,18 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
               title: 'Your menu is empty',
               subtitle: 'Add your Sierra Leonean dishes and set real prices in NLe.',
               actionLabel: 'Add First Meal',
-              onAction: _openAddMealDialog,
+              onAction: () => _openMealDialog(),
             );
           }
 
           return ListView.separated(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
             itemCount: meals.length,
             separatorBuilder: (_, __) => const SizedBox(height: 10),
             itemBuilder: (_, i) {
               final m = meals[i];
               return ListTile(
+                onTap: () => _openMealDialog(existing: m),
                 tileColor: ChopPayColors.white,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
@@ -475,7 +562,7 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
                 ),
                 title: Text(m.name, style: Theme.of(context).textTheme.titleSmall),
                 subtitle: Text(
-                  '${m.categoryName} • ${AppConstants.formatMoney(m.priceMinor)}',
+                  '${m.categoryName} • ${AppConstants.formatMoney(m.priceMinor)} (Tap to edit)',
                 ),
                 trailing: Switch(
                   activeThumbColor: ChopPayColors.primaryGreen,
@@ -488,6 +575,7 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
                       name: m.name,
                       description: m.description,
                       priceMinor: m.priceMinor,
+                      imageUrl: m.imageUrl,
                       isAvailable: available,
                       isSoldOut: !available,
                     );
@@ -620,28 +708,86 @@ class _RestaurantTablesTabState extends ConsumerState<_RestaurantTablesTab> {
             itemBuilder: (_, i) {
               final t = tables[i];
               final bill = t.activeSession?.outstandingAmountMinor ?? 0;
-              return ListTile(
-                tileColor: ChopPayColors.white,
-                shape: RoundedRectangleBorder(
+              return Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: ChopPayColors.white,
                   borderRadius: BorderRadius.circular(14),
-                  side: const BorderSide(color: ChopPayColors.border),
+                  border: Border.all(color: ChopPayColors.border),
                 ),
-                leading: const CircleAvatar(
-                  backgroundColor: ChopPayColors.subtleSuccessGreen,
-                  child: Icon(Icons.table_restaurant_rounded,
-                      color: ChopPayColors.darkGreen),
-                ),
-                title: Text('Table ${t.tableNumber}',
-                    style: Theme.of(context).textTheme.titleSmall),
-                subtitle: Text(
-                  t.activeSession == null
-                      ? 'No active session'
-                      : 'Outstanding: ${AppConstants.formatMoney(bill)} (${t.activeSession!.status})',
-                ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.qr_code_rounded,
-                      color: ChopPayColors.primaryGreen),
-                  onPressed: () => _showQrDialog(t),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const CircleAvatar(
+                          backgroundColor: ChopPayColors.subtleSuccessGreen,
+                          child: Icon(Icons.table_restaurant_rounded,
+                              color: ChopPayColors.darkGreen),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Table ${t.tableNumber}',
+                                  style: Theme.of(context).textTheme.titleSmall),
+                              Text(
+                                t.activeSession == null
+                                    ? 'No active session'
+                                    : 'Bill: ${AppConstants.formatMoney(bill)} (${t.activeSession!.status})',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Show Table QR',
+                          icon: const Icon(Icons.qr_code_rounded,
+                              color: ChopPayColors.primaryGreen),
+                          onPressed: () => _showQrDialog(t),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        if (t.activeSession == null)
+                          OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(110, 34)),
+                            onPressed: () async {
+                              await repo.openTableSession(t.id);
+                              if (mounted) setState(() {});
+                            },
+                            child: const Text('Open Session'),
+                          )
+                        else
+                          OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(110, 34)),
+                            onPressed: () async {
+                              try {
+                                await repo.closeTableSession(
+                                  t.activeSession!.id,
+                                  forceCloseWithBalanceNote: bill > 0
+                                      ? 'Closed manually by restaurant staff'
+                                      : null,
+                                );
+                                if (mounted) setState(() {});
+                              } catch (e) {
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(e.toString())),
+                                );
+                              }
+                            },
+                            child: const Text('Close Session'),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
               );
             },
@@ -652,20 +798,177 @@ class _RestaurantTablesTabState extends ConsumerState<_RestaurantTablesTab> {
   }
 }
 
-class _RestaurantSettingsTab extends ConsumerWidget {
+class _RestaurantSettingsTab extends ConsumerStatefulWidget {
   const _RestaurantSettingsTab({required this.restaurantId});
   final String restaurantId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final emailCtrl = TextEditingController();
-    String selectedRole = 'cashier';
+  ConsumerState<_RestaurantSettingsTab> createState() =>
+      _RestaurantSettingsTabState();
+}
+
+class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> {
+  final _emailCtrl = TextEditingController();
+  String _selectedRole = 'cashier';
+
+  @override
+  void dispose() {
+    _emailCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final repo = ref.watch(chopPayRepositoryProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Restaurant Staff & Settings')),
+      appBar: AppBar(title: const Text('Restaurant Settings, Staff & Sales')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          // 1. Restaurant Operations & Service Toggles
+          FutureBuilder<Map<String, dynamic>>(
+            future: repo.getRestaurantDetails(widget.restaurantId),
+            builder: (ctx, snap) {
+              if (!snap.hasData) return const SizedBox.shrink();
+              final r = RestaurantModel.fromJson(
+                Map<String, dynamic>.from(snap.data!['restaurant'] as Map),
+              );
+              return Container(
+                margin: const EdgeInsets.only(bottom: 16),
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: ChopPayColors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: ChopPayColors.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Restaurant Operations',
+                        style: Theme.of(context).textTheme.titleMedium),
+                    const SizedBox(height: 6),
+                    Text('${r.name} • ${r.operatingHours}',
+                        style: Theme.of(context).textTheme.bodySmall),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeThumbColor: ChopPayColors.primaryGreen,
+                      title: const Text('Currently Open for Orders'),
+                      value: r.isOpenNow,
+                      onChanged: (v) async {
+                        await repo.updateRestaurantSettings(
+                          restaurantId: widget.restaurantId,
+                          isOpenNow: v,
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeThumbColor: ChopPayColors.primaryGreen,
+                      title: const Text('Accept Delivery Orders'),
+                      value: r.supportsDelivery,
+                      onChanged: (v) async {
+                        await repo.updateRestaurantSettings(
+                          restaurantId: widget.restaurantId,
+                          supportsDelivery: v,
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeThumbColor: ChopPayColors.primaryGreen,
+                      title: const Text('Accept Dine-In & Table QR Payments'),
+                      value: r.supportsDineIn,
+                      onChanged: (v) async {
+                        await repo.updateRestaurantSettings(
+                          restaurantId: widget.restaurantId,
+                          supportsDineIn: v,
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeThumbColor: ChopPayColors.primaryGreen,
+                      title: const Text('Allow Partial Table Bill Payments'),
+                      value: r.allowsPartialTablePayment,
+                      onChanged: (v) async {
+                        await repo.updateRestaurantSettings(
+                          restaurantId: widget.restaurantId,
+                          allowsPartialTablePayment: v,
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+
+          // 2. Permission-Gated Financial Transactions Report
+          Container(
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: ChopPayColors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: ChopPayColors.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Sales & Payment Transactions',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                FutureBuilder<List<PaymentRecordModel>>(
+                  future: repo.listRestaurantTransactions(widget.restaurantId),
+                  builder: (ctx, snap) {
+                    if (snap.connectionState == ConnectionState.waiting) {
+                      return const LinearProgressIndicator(
+                        color: ChopPayColors.primaryGreen,
+                      );
+                    }
+                    if (snap.hasError) {
+                      return Text(
+                        'Financial records restricted or unavailable: ${snap.error}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      );
+                    }
+                    final txns = snap.data ?? [];
+                    if (txns.isEmpty) {
+                      return Text(
+                        'No payment transactions recorded yet.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      );
+                    }
+                    return Column(
+                      children: txns.take(8).map((p) {
+                        return ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            '${p.transactionReference} • ${AppConstants.formatMoney(p.amountMinor)}',
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          subtitle: Text(p.paymentMethodLabel),
+                          trailing: ChopPayStatusBadge(
+                            label: p.status.toUpperCase(),
+                            isPositive: p.status == 'succeeded',
+                            isError: p.status == 'failed' || p.status == 'cancelled',
+                          ),
+                        );
+                      }).toList(),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+
+          // 3. Invite Restaurant Staff
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -673,65 +976,63 @@ class _RestaurantSettingsTab extends ConsumerWidget {
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: ChopPayColors.border),
             ),
-            child: StatefulBuilder(
-              builder: (ctx, setLocal) => Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Invite Restaurant Staff',
-                      style: Theme.of(context).textTheme.titleMedium),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Assign granular roles (Manager, Cashier, Order Manager, Kitchen). Sensitive financials stay protected unless granted.',
-                    style: Theme.of(context).textTheme.bodySmall,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Invite Restaurant Staff',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 6),
+                Text(
+                  'Assign granular roles (Manager, Cashier, Order Manager, Kitchen). Sensitive financials stay protected unless granted.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _emailCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Employee Google Email',
+                    prefixIcon: Icon(Icons.email_outlined),
                   ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: emailCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Employee Google Email',
-                      prefixIcon: Icon(Icons.email_outlined),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedRole,
-                    decoration: const InputDecoration(labelText: 'Staff Role'),
-                    items: const [
-                      DropdownMenuItem(value: 'manager', child: Text('Manager')),
-                      DropdownMenuItem(value: 'cashier', child: Text('Cashier')),
-                      DropdownMenuItem(
-                          value: 'order_manager', child: Text('Order Manager')),
-                      DropdownMenuItem(value: 'kitchen', child: Text('Kitchen Staff')),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setLocal(() => selectedRole = v);
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  ElevatedButton(
-                    onPressed: () async {
-                      if (emailCtrl.text.trim().isEmpty) return;
-                      try {
-                        await ref.read(chopPayRepositoryProvider).inviteEmployee(
-                              restaurantId: restaurantId,
-                              inviteeEmail: emailCtrl.text.trim(),
-                              role: selectedRole,
-                            );
-                        emailCtrl.clear();
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Staff invitation created')),
-                        );
-                      } catch (e) {
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context)
-                            .showSnackBar(SnackBar(content: Text(e.toString())));
-                      }
-                    },
-                    child: const Text('Send Staff Invitation'),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: _selectedRole,
+                  decoration: const InputDecoration(labelText: 'Staff Role'),
+                  items: const [
+                    DropdownMenuItem(value: 'manager', child: Text('Manager')),
+                    DropdownMenuItem(value: 'cashier', child: Text('Cashier')),
+                    DropdownMenuItem(
+                        value: 'order_manager', child: Text('Order Manager')),
+                    DropdownMenuItem(value: 'kitchen', child: Text('Kitchen Staff')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedRole = v);
+                  },
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  onPressed: () async {
+                    if (_emailCtrl.text.trim().isEmpty) return;
+                    try {
+                      await repo.inviteEmployee(
+                        restaurantId: widget.restaurantId,
+                        inviteeEmail: _emailCtrl.text.trim(),
+                        role: _selectedRole,
+                      );
+                      _emailCtrl.clear();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Staff invitation created')),
+                      );
+                    } catch (e) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context)
+                          .showSnackBar(SnackBar(content: Text(e.toString())));
+                    }
+                  },
+                  child: const Text('Send Staff Invitation'),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 16),

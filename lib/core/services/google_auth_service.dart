@@ -48,6 +48,25 @@ class GoogleAuthService {
     );
   }
 
+  /// Restores an existing Google OAuth session silently on app launch.
+  Future<GoogleAuthResult?> restoreSession() async {
+    try {
+      final account = await _googleSignIn.signInSilently();
+      if (account == null) return null;
+      final auth = await account.authentication;
+      final idToken = auth.idToken;
+      if (idToken == null || idToken.isEmpty) return null;
+      return GoogleAuthResult(
+        idToken: idToken,
+        email: account.email,
+        displayName: account.displayName ?? account.email.split('@').first,
+        photoUrl: account.photoUrl,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> signOut() async {
     try {
       await _googleSignIn.signOut();

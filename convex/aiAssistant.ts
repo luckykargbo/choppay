@@ -21,7 +21,7 @@ export interface ExtractedFoodFilters {
  * Deterministic natural-language parser tailored for Sierra Leone food discovery.
  * Serves both as primary structured extractor and rock-solid fallback when no external LLM key is set.
  */
-function parsePromptDeterministically(prompt: string): ExtractedFoodFilters {
+export function parsePromptDeterministically(prompt: string): ExtractedFoodFilters {
   const lower = prompt.toLowerCase();
 
   // Extract budget in NLe / Le (e.g. "NLe 100", "Le 250", "budget of 150", "under 80")
@@ -89,15 +89,18 @@ function parsePromptDeterministically(prompt: string): ExtractedFoodFilters {
   else if (lower.includes("vegetarian") || lower.includes("vegan")) dietaryTag = "vegetarian";
   else if (lower.includes("spicy")) dietaryTag = "spicy";
 
-  // Extract food keywords removing stop words
+  // Extract food keywords removing conversational stop words
   const stopWords = new Set([
     "find", "me", "restaurants", "restaurant", "near", "where", "can", "i", "get",
     "good", "want", "what", "food", "buy", "with", "show", "the", "cheapest",
     "meals", "meal", "available", "for", "people", "budget", "of", "that", "offers",
-    "offer", "deliver", "delivery", "to", "my", "location", "dine", "in", "pre",
-    "order", "which", "has", "eat", "have", "under", "below", "nle", "le", "sle",
-    "a", "an", "and", "or", "is", "are", "two", "three", "four", "freetown", "bo",
-    "kenema", "makeni", "nearby", "please", "some", "best", "cheap", "affordable",
+    "offer", "offering", "serve", "serves", "serving", "deliver", "delivers",
+    "delivering", "delivery", "to", "my", "location", "dine", "in", "pre",
+    "order", "ordering", "which", "has", "eat", "eating", "have", "under", "below",
+    "nle", "le", "sle", "a", "an", "and", "or", "is", "are", "do", "does", "at",
+    "from", "any", "around", "close", "by", "two", "three", "four", "freetown",
+    "bo", "kenema", "makeni", "nearby", "please", "some", "best", "cheap",
+    "affordable", "places", "place", "spots", "spot", "option", "options",
   ]);
 
   const rawTokens = lower

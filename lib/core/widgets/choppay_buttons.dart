@@ -32,7 +32,13 @@ class ChopPayPrimaryButton extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(label),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
                 if (icon != null) ...[
                   const SizedBox(width: 8),
                   Icon(icon, size: 18),
@@ -67,7 +73,13 @@ class ChopPayOutlinedButton extends StatelessWidget {
             Icon(icon, size: 18, color: ChopPayColors.darkGreen),
             const SizedBox(width: 8),
           ],
-          Text(label),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ],
       ),
     );
@@ -132,12 +144,16 @@ class GoogleOAuthButton extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 12),
-                  Text(
-                    label,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: ChopPayColors.textPrimary,
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: ChopPayColors.textPrimary,
+                      ),
                     ),
                   ),
                 ],

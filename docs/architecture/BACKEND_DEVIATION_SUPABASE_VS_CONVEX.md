@@ -30,3 +30,10 @@ If academic grading strictly requires a live Supabase PostgreSQL instance alongs
 3. Author PostgreSQL `CREATE POLICY` Row Level Security rules mirroring `convex/lib/auth.ts` across all 34 tables.
 4. Port `convex/payments.ts`, `convex/http.ts`, and `convex/aiAssistant.ts` to Deno **Supabase Edge Functions** (`supabase/functions/`).
 5. Replace `ConvexClientService` behind `ChopPayRepository` with `supabase_flutter` — because ChopPay uses Clean Architecture, all UI screens and Riverpod providers remain unchanged.
+
+## 4. Safest Recommendation for Satisfying the Lecturer's Assessment
+
+Do **not** delete or tear down the verified, live Convex backend (`https://lovely-hedgehog-598.convex.cloud`) prematurely. The safest academic strategy is:
+1. **Present this transparency record upfront** in your methodology & implementation chapters, demonstrating full 34-table relational parity, ACID transaction concurrency guarantees, integer minor-unit financial math, and strict server-side RBAC on Convex.
+2. **Confirm grading flexibility with your supervisor/lecturer:** Many supervisors award full marks when an equivalent cloud BaaS (Convex) delivers all specified security, relational modeling, realtime, and storage requirements with documented justification.
+3. **If strict PostgreSQL/Supabase artifacts are mandatory for grading:** Keep the working Convex mobile app as your primary demo while adding a companion `supabase/migrations/0001_schema_and_rls.sql` deliverable (and optionally implementing a `SupabaseChopPayRepository` adapter behind the same repository interface) without discarding working Convex functionality.

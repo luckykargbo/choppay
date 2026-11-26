@@ -9,7 +9,9 @@
 	<key>CFBundleDisplayName</key>
 	<string>ChopPay</string>
 	<key>NSCameraUsageDescription</key>
-	<string>ChopPay uses the camera to scan restaurant table QR codes for dine-in ordering and bill payments.</string>
+	<string>ChopPay uses the camera to scan restaurant table QR codes and photograph restaurant or food images.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>ChopPay accesses your photo library so restaurant owners can upload logos, cover photos, and meal images.</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

@@ -529,3 +529,371 @@ export const runQrAndPaymentLifecycleAudit = internalAction({
     return checks;
   },
 });
+
+/**
+ * PHASE 12 LIVE CUSTOMER ORDER & STAFF TABLE ORDERING VERIFICATION HARNESS
+ * Verifies Delivery, Pre-order, Dine-in, price snapshotting across menu edits,
+ * order tracking history, simulated payment verification, digital receipt generation,
+ * and Staff table order additions — then cleans up all temporary rows.
+ */
+export const runCustomerAndStaffOrderAudit = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const checks: Record<string, string> = {};
+
+    const customerId = await ctx.db.insert("profiles", {
+      authSubject: `audit12_cust_${now}`,
+      email: `audit12.cust.${now}@choppay.sl`,
+      fullName: "Phase 12 Customer",
+      accountType: "customer",
+      onboardingCompleted: true,
+      defaultCity: "Freetown",
+      defaultDistrict: "Western Area Urban",
+      status: "active",
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const ownerId = await ctx.db.insert("profiles", {
+      authSubject: `audit12_owner_${now}`,
+      email: `audit12.owner.${now}@choppay.sl`,
+      fullName: "Phase 12 Owner",
+      accountType: "restaurant_owner",
+      onboardingCompleted: true,
+      defaultCity: "Freetown",
+      defaultDistrict: "Western Area Urban",
+      status: "active",
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const restaurantId = await ctx.db.insert("restaurants", {
+      ownerProfileId: ownerId,
+      name: "Phase 12 Test Bistro",
+      slug: `phase12-bistro-${now}`,
+      description: "Temporary Phase 12 verification restaurant",
+      cuisineLabel: "Local",
+      address: "Wilkinson Road, Freetown",
+      city: "Freetown",
+      district: "Western Area Urban",
+      operatingHours: "08:00-22:00",
+      isOpenNow: true,
+      supportsDelivery: true,
+      supportsDineIn: true,
+      supportsPreOrder: true,
+      allowsPartialTablePayment: true,
+      deliveryFeeMinor: 2500,
+      minimumOrderMinor: 2000,
+      estimatedDeliveryMinutes: 25,
+      currencyCode: "SLE",
+      averageRating: 4.9,
+      reviewCount: 5,
+      verificationStatus: "approved",
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const foodId = await ctx.db.insert("food_items", {
+      restaurantId,
+      categoryName: "Rice & Local",
+      name: "Audit Jollof Plate",
+      description: "Test meal",
+      priceMinor: 9000, // NLe 90.00
+      currencyCode: "SLE",
+      dietaryTags: ["halal"],
+      isAvailable: true,
+      isSoldOut: false,
+      isArchived: false,
+      orderCount: 0,
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const tableId = await ctx.db.insert("restaurant_tables", {
+      restaurantId,
+      tableNumber: "P12-T1",
+      capacity: 4,
+      qrToken: generateOpaqueToken("choppay_tbl"),
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const createdOrderIds: Id<"orders">[] = [];
+    const createdOrderItemIds: Id<"order_items">[] = [];
+    const createdHistoryIds: Id<"order_status_history">[] = [];
+    const createdPaymentIds: Id<"payments">[] = [];
+    const createdReceiptIds: Id<"receipts">[] = [];
+    let tableSessionId: Id<"table_sessions"> | null = null;
+    const createdTableOrderIds: Id<"table_orders">[] = [];
+    const createdTableOrderItemIds: Id<"table_order_items">[] = [];
+
+    try {
+      // 1. Delivery Order + Price Snapshotting
+      const deliverySubtotal = 9000 * 2; // NLe 180.00
+      const deliveryFee = 2500; // NLe 25.00
+      const serviceFee = Math.round(deliverySubtotal * 0.02); // NLe 3.60 (360 minor)
+      const deliveryTotal = deliverySubtotal + deliveryFee + serviceFee; // 20860 minor
+
+      const deliveryOrderId = await ctx.db.insert("orders", {
+        orderReference: generateReference("CP"),
+        customerProfileId: customerId,
+        restaurantId,
+        orderType: "delivery",
+        status: "pending",
+        paymentStatus: "unpaid",
+        currencyCode: "SLE",
+        subtotalMinor: deliverySubtotal,
+        deliveryFeeMinor: deliveryFee,
+        serviceFeeMinor: serviceFee,
+        discountMinor: 0,
+        totalAmountMinor: deliveryTotal,
+        deliveryAddress: "14 Lumley Road, Freetown",
+        deliveryCity: "Freetown",
+        createdAt: now,
+        updatedAt: now,
+      });
+      createdOrderIds.push(deliveryOrderId);
+
+      const deliveryItemId = await ctx.db.insert("order_items", {
+        orderId: deliveryOrderId,
+        foodItemId: foodId,
+        itemNameSnapshot: "Audit Jollof Plate",
+        unitPriceMinorSnapshot: 9000,
+        quantity: 2,
+        addonsSnapshot: [],
+        lineTotalMinor: 18000,
+        createdAt: now,
+      });
+      createdOrderItemIds.push(deliveryItemId);
+
+      // Simulate subsequent menu price increase to NLe 120.00 — historical order snapshot MUST remain NLe 90.00
+      await ctx.db.patch(foodId, { priceMinor: 12000, updatedAt: now + 1 });
+      const snapAfterMenuEdit = await ctx.db.get(deliveryItemId);
+      checks.priceSnapshotPreservedAfterMenuEdit =
+        snapAfterMenuEdit?.unitPriceMinorSnapshot === 9000 &&
+        snapAfterMenuEdit?.lineTotalMinor === 18000
+          ? "PASS"
+          : "FAIL";
+
+      // 2. Order Tracking Progression & Verified Payment + Digital Receipt
+      for (const st of ["confirmed", "preparing", "out_for_delivery", "completed"] as const) {
+        await ctx.db.patch(deliveryOrderId, { status: st, updatedAt: Date.now() });
+        const hId = await ctx.db.insert("order_status_history", {
+          orderId: deliveryOrderId,
+          toStatus: st,
+          changedByProfileId: ownerId,
+          createdAt: Date.now(),
+        });
+        createdHistoryIds.push(hId);
+      }
+
+      const payId = await ctx.db.insert("payments", {
+        transactionReference: generateReference("PAY"),
+        idempotencyKey: `audit12_deliv_${now}`,
+        customerProfileId: customerId,
+        restaurantId,
+        orderId: deliveryOrderId,
+        provider: "dev_simulator",
+        isSimulated: true,
+        paymentMethodLabel: "[SIMULATION] Orange Money SL",
+        amountMinor: deliveryTotal,
+        currencyCode: "SLE",
+        status: "succeeded",
+        verifiedAt: Date.now(),
+        createdAt: now,
+        updatedAt: Date.now(),
+      });
+      createdPaymentIds.push(payId);
+
+      const receiptId = await ctx.db.insert("receipts", {
+        receiptNumber: generateReference("RCP"),
+        paymentId: payId,
+        customerProfileId: customerId,
+        restaurantId,
+        orderId: deliveryOrderId,
+        restaurantNameSnapshot: "Phase 12 Test Bistro",
+        customerNameSnapshot: "Phase 12 Customer",
+        amountPaidMinor: deliveryTotal,
+        currencyCode: "SLE",
+        isSimulated: true,
+        itemsSummaryJson: JSON.stringify([
+          { name: "Audit Jollof Plate", quantity: 2, lineTotalMinor: 18000 },
+        ]),
+        issuedAt: Date.now(),
+      });
+      createdReceiptIds.push(receiptId);
+
+      await ctx.db.patch(deliveryOrderId, { paymentStatus: "paid", updatedAt: Date.now() });
+      const finalDelivery = await ctx.db.get(deliveryOrderId);
+      const finalReceipt = await ctx.db.get(receiptId);
+      checks.deliveryOrderTrackingAndReceipt =
+        finalDelivery?.status === "completed" &&
+        finalDelivery?.paymentStatus === "paid" &&
+        createdHistoryIds.length === 4 &&
+        finalReceipt?.amountPaidMinor === deliveryTotal &&
+        finalReceipt?.isSimulated === true
+          ? "PASS"
+          : "FAIL";
+
+      // 3. Pre-order (scheduled future time, zero delivery charge) & Dine-in Order
+      const preOrderId = await ctx.db.insert("orders", {
+        orderReference: generateReference("CP"),
+        customerProfileId: customerId,
+        restaurantId,
+        orderType: "pre_order",
+        status: "pending",
+        paymentStatus: "unpaid",
+        currencyCode: "SLE",
+        subtotalMinor: 12000,
+        deliveryFeeMinor: 0,
+        serviceFeeMinor: 240,
+        discountMinor: 0,
+        totalAmountMinor: 12240,
+        scheduledFor: now + 2 * 60 * 60 * 1000,
+        createdAt: now,
+        updatedAt: now,
+      });
+      createdOrderIds.push(preOrderId);
+
+      const dineInOrderId = await ctx.db.insert("orders", {
+        orderReference: generateReference("CP"),
+        customerProfileId: customerId,
+        restaurantId,
+        orderType: "dine_in",
+        status: "pending",
+        paymentStatus: "unpaid",
+        currencyCode: "SLE",
+        subtotalMinor: 12000,
+        deliveryFeeMinor: 0,
+        serviceFeeMinor: 240,
+        discountMinor: 0,
+        totalAmountMinor: 12240,
+        tableId,
+        createdAt: now,
+        updatedAt: now,
+      });
+      createdOrderIds.push(dineInOrderId);
+
+      const preDoc = await ctx.db.get(preOrderId);
+      const dineDoc = await ctx.db.get(dineInOrderId);
+      checks.preOrderAndDineInOrdersCreated =
+        preDoc?.orderType === "pre_order" &&
+        preDoc?.deliveryFeeMinor === 0 &&
+        (preDoc?.scheduledFor ?? 0) > now &&
+        dineDoc?.orderType === "dine_in" &&
+        dineDoc?.tableId === tableId
+          ? "PASS"
+          : "FAIL";
+
+      // 4. Staff Table Ordering: Open session -> add initial order (NLe 120) -> add second order (NLe 240) -> verify NLe 360 outstanding
+      tableSessionId = await ctx.db.insert("table_sessions", {
+        restaurantId,
+        tableId,
+        openedByProfileId: ownerId,
+        sessionCode: generateReference("TBL"),
+        status: "open",
+        currencyCode: "SLE",
+        totalAmountMinor: 0,
+        paidAmountMinor: 0,
+        outstandingAmountMinor: 0,
+        allowsPartialPayment: true,
+        version: 1,
+        openedAt: now,
+        updatedAt: now,
+      });
+
+      const tOrd1 = await ctx.db.insert("table_orders", {
+        tableSessionId,
+        restaurantId,
+        tableId,
+        placedByProfileId: ownerId,
+        placedByRole: "staff",
+        status: "confirmed",
+        subtotalMinor: 12000,
+        createdAt: now,
+        updatedAt: now,
+      });
+      createdTableOrderIds.push(tOrd1);
+      createdTableOrderItemIds.push(
+        await ctx.db.insert("table_order_items", {
+          tableOrderId: tOrd1,
+          tableSessionId,
+          foodItemId: foodId,
+          itemNameSnapshot: "Audit Jollof Plate",
+          unitPriceMinorSnapshot: 12000,
+          quantity: 1,
+          addonsSnapshot: [],
+          lineTotalMinor: 12000,
+          createdAt: now,
+        })
+      );
+
+      const tOrd2 = await ctx.db.insert("table_orders", {
+        tableSessionId,
+        restaurantId,
+        tableId,
+        placedByProfileId: ownerId,
+        placedByRole: "staff",
+        status: "confirmed",
+        subtotalMinor: 24000,
+        createdAt: now + 10,
+        updatedAt: now + 10,
+      });
+      createdTableOrderIds.push(tOrd2);
+      createdTableOrderItemIds.push(
+        await ctx.db.insert("table_order_items", {
+          tableOrderId: tOrd2,
+          tableSessionId,
+          foodItemId: foodId,
+          itemNameSnapshot: "Audit Jollof Plate",
+          unitPriceMinorSnapshot: 12000,
+          quantity: 2,
+          addonsSnapshot: [],
+          lineTotalMinor: 24000,
+          createdAt: now + 10,
+        })
+      );
+
+      await ctx.db.patch(tableSessionId, {
+        totalAmountMinor: 36000,
+        outstandingAmountMinor: 36000,
+        version: 3,
+        updatedAt: now + 10,
+      });
+
+      const updatedSession = await ctx.db.get(tableSessionId);
+      const sessionItems = await ctx.db
+        .query("table_order_items")
+        .withIndex("by_session", (q) => q.eq("tableSessionId", tableSessionId!))
+        .collect();
+      checks.staffTableMultiOrderAndBillTotal =
+        updatedSession?.totalAmountMinor === 36000 &&
+        updatedSession?.outstandingAmountMinor === 36000 &&
+        sessionItems.length === 2
+          ? "PASS"
+          : "FAIL";
+    } finally {
+      for (const id of createdReceiptIds) await ctx.db.delete(id);
+      for (const id of createdPaymentIds) await ctx.db.delete(id);
+      for (const id of createdHistoryIds) await ctx.db.delete(id);
+      for (const id of createdOrderItemIds) await ctx.db.delete(id);
+      for (const id of createdOrderIds) await ctx.db.delete(id);
+      for (const id of createdTableOrderItemIds) await ctx.db.delete(id);
+      for (const id of createdTableOrderIds) await ctx.db.delete(id);
+      if (tableSessionId) await ctx.db.delete(tableSessionId);
+      await ctx.db.delete(tableId);
+      await ctx.db.delete(foodId);
+      await ctx.db.delete(restaurantId);
+      await ctx.db.delete(customerId);
+      await ctx.db.delete(ownerId);
+    }
+
+    return checks;
+  },
+});

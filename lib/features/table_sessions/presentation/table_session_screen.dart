@@ -115,7 +115,16 @@ class _TableSessionScreenState extends ConsumerState<TableSessionScreen> {
     final repo = ref.watch(chopPayRepositoryProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Table Bill & Dine-In')),
+      appBar: AppBar(
+        title: const Text('Table Bill & Dine-In'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh table bill',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => setState(() {}),
+          ),
+        ],
+      ),
       body: FutureBuilder<Map<String, dynamic>>(
         future: repo.validateTableQr(widget.qrToken),
         builder: (ctx, snap) {

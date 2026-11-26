@@ -13,6 +13,7 @@ import '../../features/orders/presentation/order_tracking_screen.dart';
 import '../../features/payments/presentation/payment_screen.dart';
 import '../../features/qr_scanner/presentation/qr_scanner_screen.dart';
 import '../../features/restaurant_dashboard/presentation/restaurant_shell.dart';
+import '../../features/restaurant_dashboard/presentation/staff_table_order_screen.dart';
 import '../../features/restaurants/presentation/restaurant_detail_screen.dart';
 import '../../features/table_sessions/presentation/table_session_screen.dart';
 import '../../data/models/choppay_models.dart';
@@ -127,6 +128,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/notifications',
         builder: (_, __) => const NotificationsScreen(),
+      ),
+      GoRoute(
+        path: '/restaurant/:restaurantId/table/:tableId',
+        builder: (_, state) => StaffTableOrderScreen(
+          restaurantId: state.pathParameters['restaurantId']!,
+          tableId: state.pathParameters['tableId']!,
+          tableNumber: state.uri.queryParameters['number'],
+        ),
       ),
     ],
   );

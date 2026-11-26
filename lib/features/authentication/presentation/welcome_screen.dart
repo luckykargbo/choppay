@@ -74,33 +74,41 @@ class WelcomeScreen extends StatelessWidget {
                           Positioned(
                             bottom: 12,
                             left: 12,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: ChopPayColors.white.withValues(alpha: 0.94),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.verified_rounded,
-                                    size: 16,
-                                    color: ChopPayColors.primaryGreen,
-                                  ),
-                                  SizedBox(width: 6),
-                                  Text(
-                                    'Delivery • Pre-Order • Table QR Pay',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: ChopPayColors.darkGreen,
+                            right: 12,
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: ChopPayColors.white.withValues(alpha: 0.94),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.verified_rounded,
+                                      size: 16,
+                                      color: ChopPayColors.primaryGreen,
                                     ),
-                                  ),
-                                ],
+                                    SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'Delivery • Pre-Order • Table QR Pay',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: ChopPayColors.darkGreen,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -121,17 +129,23 @@ class WelcomeScreen extends StatelessWidget {
                       child: const Row(
                         mainAxisAlignment: MainAxisAlignment.spaceAround,
                         children: [
-                          _FeaturePillar(
-                            icon: Icons.search_rounded,
-                            label: 'Find\nRestaurants',
+                          Expanded(
+                            child: _FeaturePillar(
+                              icon: Icons.search_rounded,
+                              label: 'Find\nRestaurants',
+                            ),
                           ),
-                          _FeaturePillar(
-                            icon: Icons.chat_bubble_outline_rounded,
-                            label: 'Chat &\nOrder',
+                          Expanded(
+                            child: _FeaturePillar(
+                              icon: Icons.chat_bubble_outline_rounded,
+                              label: 'Chat &\nOrder',
+                            ),
                           ),
-                          _FeaturePillar(
-                            icon: Icons.qr_code_scanner_rounded,
-                            label: 'Pay with\nQR Code',
+                          Expanded(
+                            child: _FeaturePillar(
+                              icon: Icons.qr_code_scanner_rounded,
+                              label: 'Pay with\nQR Code',
+                            ),
                           ),
                         ],
                       ),

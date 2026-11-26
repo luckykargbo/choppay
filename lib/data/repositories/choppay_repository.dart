@@ -446,6 +446,39 @@ class ChopPayRepository {
     });
   }
 
+  Future<String> generateUploadUrl() async {
+    final res = await _convex.mutation('restaurants:generateUploadUrl');
+    return res.toString();
+  }
+
+  Future<RestaurantModel> updateRestaurantMedia({
+    required String restaurantId,
+    String? logoStorageId,
+    String? coverStorageId,
+    bool removeLogo = false,
+    bool removeCover = false,
+  }) async {
+    final res = await _convex.mutation('restaurants:updateRestaurantMedia', {
+      'restaurantId': restaurantId,
+      if (logoStorageId != null) 'logoStorageId': logoStorageId,
+      if (coverStorageId != null) 'coverStorageId': coverStorageId,
+      if (removeLogo) 'removeLogo': true,
+      if (removeCover) 'removeCover': true,
+    });
+    return RestaurantModel.fromJson(Map<String, dynamic>.from(res as Map));
+  }
+
+  Future<Map<String, dynamic>> getTableSessionDetailsForStaff({
+    required String restaurantId,
+    required String tableId,
+  }) async {
+    final res = await _convex.query('tables:getTableSessionDetailsForStaff', {
+      'restaurantId': restaurantId,
+      'tableId': tableId,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
   Future<void> upsertFoodItem({
     required String restaurantId,
     String? foodItemId,
@@ -454,6 +487,8 @@ class ChopPayRepository {
     required String description,
     required int priceMinor,
     String? imageUrl,
+    String? imageStorageId,
+    bool removeImage = false,
     required bool isAvailable,
     required bool isSoldOut,
   }) async {
@@ -465,6 +500,9 @@ class ChopPayRepository {
       'description': description,
       'priceMinor': priceMinor,
       if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+      if (imageStorageId != null && imageStorageId.isNotEmpty)
+        'imageStorageId': imageStorageId,
+      if (removeImage) 'removeImage': true,
       'isAvailable': isAvailable,
       'isSoldOut': isSoldOut,
     });

@@ -140,7 +140,13 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
           children: [
             Icon(Icons.auto_awesome_rounded, color: ChopPayColors.primaryGreen, size: 22),
             SizedBox(width: 8),
-            Text('ChopPay AI Assistant'),
+            Flexible(
+              child: Text(
+                'ChopPay AI Assistant',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ],
         ),
         actions: [

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/services/media_upload_service.dart';
 import '../../../core/theme/choppay_colors.dart';
 import '../../../core/widgets/choppay_states.dart';
 import '../../../data/models/choppay_models.dart';
@@ -413,89 +415,208 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
     final priceCtrl = TextEditingController(
       text: existing != null ? (existing.priceMinor / 100).toStringAsFixed(2) : '',
     );
-    final imgCtrl = TextEditingController(text: existing?.imageUrl ?? '');
     String category = existing?.categoryName ?? 'Rice & Local';
+    String? uploadedStorageId;
+    bool removeExistingImage = false;
+    bool isUploading = false;
+    double uploadProgress = 0;
+    String? uploadError;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: Text(existing == null ? 'Add Menu Meal' : 'Edit Meal'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Meal Name *'),
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  initialValue: AppConstants.foodCategories.contains(category) &&
-                          category != 'All'
-                      ? category
-                      : 'Rice & Local',
-                  decoration: const InputDecoration(labelText: 'Category'),
-                  items: AppConstants.foodCategories
-                      .where((c) => c != 'All')
-                      .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setLocal(() => category = v);
-                  },
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: descCtrl,
-                  decoration: const InputDecoration(labelText: 'Description *'),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: priceCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: 'Price (NLe) *',
-                    prefixText: 'NLe ',
+        builder: (ctx, setLocal) {
+          Future<void> handlePick(ImageSource source) async {
+            setLocal(() {
+              isUploading = true;
+              uploadProgress = 0.1;
+              uploadError = null;
+            });
+            try {
+              final storageId = await ref
+                  .read(mediaUploadServiceProvider)
+                  .pickAndUploadImage(
+                    source: source,
+                    onProgress: (p) => setLocal(() => uploadProgress = p),
+                  );
+              if (storageId != null) {
+                setLocal(() {
+                  uploadedStorageId = storageId;
+                  removeExistingImage = false;
+                });
+              }
+            } catch (e) {
+              setLocal(() => uploadError = e.toString());
+            } finally {
+              setLocal(() => isUploading = false);
+            }
+          }
+
+          final hasCurrentImage = !removeExistingImage &&
+              (uploadedStorageId != null ||
+                  (existing?.imageUrl != null && existing!.imageUrl!.isNotEmpty));
+
+          return AlertDialog(
+            title: Text(existing == null ? 'Add Menu Meal' : 'Edit Meal'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: 'Meal Name *'),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: imgCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Food Image URL (Optional)',
-                    hintText: 'https://...',
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    initialValue: AppConstants.foodCategories.contains(category) &&
+                            category != 'All'
+                        ? category
+                        : 'Rice & Local',
+                    decoration: const InputDecoration(labelText: 'Category'),
+                    items: AppConstants.foodCategories
+                        .where((c) => c != 'All')
+                        .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setLocal(() => category = v);
+                    },
                   ),
-                ),
-              ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: descCtrl,
+                    decoration: const InputDecoration(labelText: 'Description *'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: priceCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Price (NLe) *',
+                      prefixText: 'NLe ',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text('Food Photo (Convex Storage)',
+                      style: Theme.of(ctx).textTheme.titleSmall),
+                  const SizedBox(height: 6),
+                  if (existing?.imageUrl != null &&
+                      existing!.imageUrl!.isNotEmpty &&
+                      !removeExistingImage &&
+                      uploadedStorageId == null)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.network(
+                        existing.imageUrl!,
+                        height: 100,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                      ),
+                    ),
+                  if (uploadedStorageId != null)
+                    const ChopPayStatusBadge(
+                      label: 'New photo uploaded — ready to save',
+                    ),
+                  if (isUploading) ...[
+                    const SizedBox(height: 8),
+                    LinearProgressIndicator(
+                      value: uploadProgress > 0 ? uploadProgress : null,
+                      color: ChopPayColors.primaryGreen,
+                    ),
+                  ],
+                  if (uploadError != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      uploadError!,
+                      style: const TextStyle(
+                        color: ChopPayColors.error,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(100, 36),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        onPressed:
+                            isUploading ? null : () => handlePick(ImageSource.gallery),
+                        icon: const Icon(Icons.photo_library_outlined, size: 16),
+                        label: Text(hasCurrentImage ? 'Replace' : 'Gallery'),
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(100, 36),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        onPressed:
+                            isUploading ? null : () => handlePick(ImageSource.camera),
+                        icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                        label: const Text('Camera'),
+                      ),
+                      if (hasCurrentImage)
+                        TextButton.icon(
+                          onPressed: isUploading
+                              ? null
+                              : () => setLocal(() {
+                                    uploadedStorageId = null;
+                                    removeExistingImage = true;
+                                  }),
+                          icon: const Icon(Icons.delete_outline,
+                              size: 16, color: ChopPayColors.error),
+                          label: const Text(
+                            'Remove',
+                            style: TextStyle(color: ChopPayColors.error),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            ElevatedButton(
-              onPressed: () async {
-                final priceVal = double.tryParse(priceCtrl.text.trim());
-                if (nameCtrl.text.trim().isEmpty || priceVal == null || priceVal <= 0) {
-                  return;
-                }
-                await ref.read(chopPayRepositoryProvider).upsertFoodItem(
-                      restaurantId: widget.restaurantId,
-                      foodItemId: existing?.id,
-                      categoryName: category,
-                      name: nameCtrl.text.trim(),
-                      description: descCtrl.text.trim(),
-                      priceMinor: (priceVal * 100).round(),
-                      imageUrl: imgCtrl.text.trim(),
-                      isAvailable: existing?.isAvailable ?? true,
-                      isSoldOut: existing?.isSoldOut ?? false,
-                    );
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                if (mounted) setState(() {});
-              },
-              child: const Text('Save Meal'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: isUploading ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: isUploading
+                    ? null
+                    : () async {
+                        final priceVal = double.tryParse(priceCtrl.text.trim());
+                        if (nameCtrl.text.trim().isEmpty ||
+                            priceVal == null ||
+                            priceVal <= 0) {
+                          return;
+                        }
+                        await ref.read(chopPayRepositoryProvider).upsertFoodItem(
+                              restaurantId: widget.restaurantId,
+                              foodItemId: existing?.id,
+                              categoryName: category,
+                              name: nameCtrl.text.trim(),
+                              description: descCtrl.text.trim(),
+                              priceMinor: (priceVal * 100).round(),
+                              imageStorageId: uploadedStorageId,
+                              removeImage: removeExistingImage,
+                              isAvailable: existing?.isAvailable ?? true,
+                              isSoldOut: existing?.isSoldOut ?? false,
+                            );
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        if (mounted) setState(() {});
+                      },
+                child: const Text('Save Meal'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -752,11 +873,26 @@ class _RestaurantTablesTabState extends ConsumerState<_RestaurantTablesTab> {
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
+                      runSpacing: 6,
                       children: [
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(128, 36),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          onPressed: () async {
+                            await context.push(
+                              '/restaurant/${widget.restaurantId}/table/${t.id}?number=${Uri.encodeComponent(t.tableNumber)}',
+                            );
+                            if (mounted) setState(() {});
+                          },
+                          icon: const Icon(Icons.restaurant_menu_rounded, size: 16),
+                          label: const Text('Manage Orders'),
+                        ),
                         if (t.activeSession == null)
                           OutlinedButton(
                             style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(110, 34)),
+                                minimumSize: const Size(110, 36)),
                             onPressed: () async {
                               await repo.openTableSession(t.id);
                               if (mounted) setState(() {});
@@ -766,7 +902,7 @@ class _RestaurantTablesTabState extends ConsumerState<_RestaurantTablesTab> {
                         else
                           OutlinedButton(
                             style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(110, 34)),
+                                minimumSize: const Size(110, 36)),
                             onPressed: () async {
                               try {
                                 await repo.closeTableSession(
@@ -810,6 +946,9 @@ class _RestaurantSettingsTab extends ConsumerStatefulWidget {
 class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> {
   final _emailCtrl = TextEditingController();
   String _selectedRole = 'cashier';
+  bool _uploadingMedia = false;
+  double _mediaProgress = 0;
+  String? _mediaError;
 
   @override
   void dispose() {
@@ -817,16 +956,86 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
     super.dispose();
   }
 
+  Future<void> _uploadRestaurantImage({
+    required bool isLogo,
+    required ImageSource source,
+  }) async {
+    setState(() {
+      _uploadingMedia = true;
+      _mediaProgress = 0.1;
+      _mediaError = null;
+    });
+    try {
+      final storageId = await ref
+          .read(mediaUploadServiceProvider)
+          .pickAndUploadImage(
+            source: source,
+            onProgress: (p) {
+              if (mounted) setState(() => _mediaProgress = p);
+            },
+          );
+      if (storageId != null) {
+        await ref.read(chopPayRepositoryProvider).updateRestaurantMedia(
+              restaurantId: widget.restaurantId,
+              logoStorageId: isLogo ? storageId : null,
+              coverStorageId: isLogo ? null : storageId,
+            );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                isLogo
+                    ? 'Restaurant logo uploaded to Convex Storage!'
+                    : 'Restaurant cover image uploaded to Convex Storage!',
+              ),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) setState(() => _mediaError = e.toString());
+    } finally {
+      if (mounted) setState(() => _uploadingMedia = false);
+    }
+  }
+
+  Future<void> _removeRestaurantImage({required bool isLogo}) async {
+    setState(() {
+      _uploadingMedia = true;
+      _mediaError = null;
+    });
+    try {
+      await ref.read(chopPayRepositoryProvider).updateRestaurantMedia(
+            restaurantId: widget.restaurantId,
+            removeLogo: isLogo,
+            removeCover: !isLogo,
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              isLogo ? 'Restaurant logo removed.' : 'Cover image removed.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => _mediaError = e.toString());
+    } finally {
+      if (mounted) setState(() => _uploadingMedia = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final repo = ref.watch(chopPayRepositoryProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Restaurant Settings, Staff & Sales')),
+      appBar: AppBar(title: const Text('Restaurant Settings, Media & Sales')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // 1. Restaurant Operations & Service Toggles
+          // 1. Restaurant Branding Media (Logo & Cover Upload/Replace/Remove) & Operations
           FutureBuilder<Map<String, dynamic>>(
             future: repo.getRestaurantDetails(widget.restaurantId),
             builder: (ctx, snap) {
@@ -834,76 +1043,248 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
               final r = RestaurantModel.fromJson(
                 Map<String, dynamic>.from(snap.data!['restaurant'] as Map),
               );
-              return Container(
-                margin: const EdgeInsets.only(bottom: 16),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: ChopPayColors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: ChopPayColors.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Restaurant Operations',
-                        style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 6),
-                    Text('${r.name} • ${r.operatingHours}',
-                        style: Theme.of(context).textTheme.bodySmall),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      activeThumbColor: ChopPayColors.primaryGreen,
-                      title: const Text('Currently Open for Orders'),
-                      value: r.isOpenNow,
-                      onChanged: (v) async {
-                        await repo.updateRestaurantSettings(
-                          restaurantId: widget.restaurantId,
-                          isOpenNow: v,
-                        );
-                        if (mounted) setState(() {});
-                      },
+              return Column(
+                children: [
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 16),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: ChopPayColors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: ChopPayColors.border),
                     ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      activeThumbColor: ChopPayColors.primaryGreen,
-                      title: const Text('Accept Delivery Orders'),
-                      value: r.supportsDelivery,
-                      onChanged: (v) async {
-                        await repo.updateRestaurantSettings(
-                          restaurantId: widget.restaurantId,
-                          supportsDelivery: v,
-                        );
-                        if (mounted) setState(() {});
-                      },
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Restaurant Logo & Cover Photo',
+                            style: Theme.of(context).textTheme.titleMedium),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Upload, replace, or remove storefront imagery stored securely in Convex Storage.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        if (_uploadingMedia) ...[
+                          const SizedBox(height: 10),
+                          LinearProgressIndicator(
+                            value: _mediaProgress > 0 ? _mediaProgress : null,
+                            color: ChopPayColors.primaryGreen,
+                          ),
+                        ],
+                        if (_mediaError != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            _mediaError!,
+                            style: const TextStyle(
+                              color: ChopPayColors.error,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        // Logo Row
+                        Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 28,
+                              backgroundColor: ChopPayColors.subtleSuccessGreen,
+                              backgroundImage: r.logoUrl != null && r.logoUrl!.isNotEmpty
+                                  ? NetworkImage(r.logoUrl!)
+                                  : null,
+                              child: r.logoUrl == null || r.logoUrl!.isEmpty
+                                  ? const Icon(Icons.storefront_rounded,
+                                      color: ChopPayColors.secondaryGreen)
+                                  : null,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(110, 36),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                                    ),
+                                    onPressed: _uploadingMedia
+                                        ? null
+                                        : () => _uploadRestaurantImage(
+                                              isLogo: true,
+                                              source: ImageSource.gallery,
+                                            ),
+                                    icon: const Icon(Icons.upload_outlined, size: 16),
+                                    label: Text(r.logoUrl != null
+                                        ? 'Replace Logo'
+                                        : 'Upload Logo'),
+                                  ),
+                                  if (r.logoUrl != null && r.logoUrl!.isNotEmpty)
+                                    TextButton(
+                                      onPressed: _uploadingMedia
+                                          ? null
+                                          : () => _removeRestaurantImage(isLogo: true),
+                                      child: const Text(
+                                        'Remove',
+                                        style: TextStyle(color: ChopPayColors.error),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 22),
+                        // Cover Image Preview & Actions
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: SizedBox(
+                            height: 110,
+                            width: double.infinity,
+                            child: r.coverImageUrl != null &&
+                                    r.coverImageUrl!.isNotEmpty
+                                ? Image.network(
+                                    r.coverImageUrl!,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => Container(
+                                      color: ChopPayColors.subtleSuccessGreen,
+                                      child: const Icon(Icons.image_outlined,
+                                          color: ChopPayColors.secondaryGreen),
+                                    ),
+                                  )
+                                : Container(
+                                    color: ChopPayColors.subtleSuccessGreen,
+                                    alignment: Alignment.center,
+                                    child: const Text(
+                                      'No cover image uploaded',
+                                      style: TextStyle(
+                                        color: ChopPayColors.textSecondary,
+                                        fontSize: 12.5,
+                                      ),
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(120, 36),
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                              ),
+                              onPressed: _uploadingMedia
+                                  ? null
+                                  : () => _uploadRestaurantImage(
+                                        isLogo: false,
+                                        source: ImageSource.gallery,
+                                      ),
+                              icon: const Icon(Icons.photo_library_outlined, size: 16),
+                              label: Text(r.coverImageUrl != null
+                                  ? 'Replace Cover'
+                                  : 'Upload Cover'),
+                            ),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(100, 36),
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                              ),
+                              onPressed: _uploadingMedia
+                                  ? null
+                                  : () => _uploadRestaurantImage(
+                                        isLogo: false,
+                                        source: ImageSource.camera,
+                                      ),
+                              icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                              label: const Text('Camera'),
+                            ),
+                            if (r.coverImageUrl != null && r.coverImageUrl!.isNotEmpty)
+                              TextButton(
+                                onPressed: _uploadingMedia
+                                    ? null
+                                    : () => _removeRestaurantImage(isLogo: false),
+                                child: const Text(
+                                  'Remove Cover',
+                                  style: TextStyle(color: ChopPayColors.error),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                     ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      activeThumbColor: ChopPayColors.primaryGreen,
-                      title: const Text('Accept Dine-In & Table QR Payments'),
-                      value: r.supportsDineIn,
-                      onChanged: (v) async {
-                        await repo.updateRestaurantSettings(
-                          restaurantId: widget.restaurantId,
-                          supportsDineIn: v,
-                        );
-                        if (mounted) setState(() {});
-                      },
+                  ),
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 16),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: ChopPayColors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: ChopPayColors.border),
                     ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      activeThumbColor: ChopPayColors.primaryGreen,
-                      title: const Text('Allow Partial Table Bill Payments'),
-                      value: r.allowsPartialTablePayment,
-                      onChanged: (v) async {
-                        await repo.updateRestaurantSettings(
-                          restaurantId: widget.restaurantId,
-                          allowsPartialTablePayment: v,
-                        );
-                        if (mounted) setState(() {});
-                      },
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Restaurant Operations',
+                            style: Theme.of(context).textTheme.titleMedium),
+                        const SizedBox(height: 6),
+                        Text('${r.name} • ${r.operatingHours}',
+                            style: Theme.of(context).textTheme.bodySmall),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          activeThumbColor: ChopPayColors.primaryGreen,
+                          title: const Text('Currently Open for Orders'),
+                          value: r.isOpenNow,
+                          onChanged: (v) async {
+                            await repo.updateRestaurantSettings(
+                              restaurantId: widget.restaurantId,
+                              isOpenNow: v,
+                            );
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          activeThumbColor: ChopPayColors.primaryGreen,
+                          title: const Text('Accept Delivery Orders'),
+                          value: r.supportsDelivery,
+                          onChanged: (v) async {
+                            await repo.updateRestaurantSettings(
+                              restaurantId: widget.restaurantId,
+                              supportsDelivery: v,
+                            );
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          activeThumbColor: ChopPayColors.primaryGreen,
+                          title: const Text('Accept Dine-In & Table QR Payments'),
+                          value: r.supportsDineIn,
+                          onChanged: (v) async {
+                            await repo.updateRestaurantSettings(
+                              restaurantId: widget.restaurantId,
+                              supportsDineIn: v,
+                            );
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          activeThumbColor: ChopPayColors.primaryGreen,
+                          title: const Text('Allow Partial Table Bill Payments'),
+                          value: r.allowsPartialTablePayment,
+                          onChanged: (v) async {
+                            await repo.updateRestaurantSettings(
+                              restaurantId: widget.restaurantId,
+                              allowsPartialTablePayment: v,
+                            );
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               );
             },
           ),

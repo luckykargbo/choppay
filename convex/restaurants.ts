@@ -306,6 +306,83 @@ export const updateRestaurantSettings = mutation({
   },
 });
 
+/**
+ * Updates, replaces, or removes a restaurant's logo and/or cover image stored in Convex Storage.
+ * Automatically deletes replaced or removed files from `_storage` to avoid orphaned files.
+ */
+export const updateRestaurantMedia = mutation({
+  args: {
+    restaurantId: v.id("restaurants"),
+    logoStorageId: v.optional(v.id("_storage")),
+    coverStorageId: v.optional(v.id("_storage")),
+    removeLogo: v.optional(v.boolean()),
+    removeCover: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const { profile, restaurant } = await requireRestaurantPermission(
+      ctx,
+      args.restaurantId,
+      "canEditRestaurantSettings"
+    );
+
+    const patch: Record<string, unknown> = { updatedAt: Date.now() };
+
+    if (args.removeLogo) {
+      if (restaurant.logoStorageId) {
+        await ctx.storage.delete(restaurant.logoStorageId);
+      }
+      patch.logoStorageId = undefined;
+      patch.logoUrl = undefined;
+    } else if (args.logoStorageId) {
+      const url = await ctx.storage.getUrl(args.logoStorageId);
+      if (!url) {
+        throw new ConvexError("UPLOAD_ERROR: Uploaded logo file could not be resolved.");
+      }
+      if (restaurant.logoStorageId && restaurant.logoStorageId !== args.logoStorageId) {
+        await ctx.storage.delete(restaurant.logoStorageId);
+      }
+      patch.logoStorageId = args.logoStorageId;
+      patch.logoUrl = url;
+    }
+
+    if (args.removeCover) {
+      if (restaurant.coverStorageId) {
+        await ctx.storage.delete(restaurant.coverStorageId);
+      }
+      patch.coverStorageId = undefined;
+      patch.coverImageUrl = undefined;
+    } else if (args.coverStorageId) {
+      const url = await ctx.storage.getUrl(args.coverStorageId);
+      if (!url) {
+        throw new ConvexError("UPLOAD_ERROR: Uploaded cover file could not be resolved.");
+      }
+      if (
+        restaurant.coverStorageId &&
+        restaurant.coverStorageId !== args.coverStorageId
+      ) {
+        await ctx.storage.delete(restaurant.coverStorageId);
+      }
+      patch.coverStorageId = args.coverStorageId;
+      patch.coverImageUrl = url;
+    }
+
+    await ctx.db.patch(args.restaurantId, patch);
+
+    await writeAuditLog(ctx, {
+      actorProfileId: profile._id,
+      action: "restaurant.media_updated",
+      entityType: "restaurants",
+      entityId: args.restaurantId,
+      metadata: {
+        updatedLogo: Boolean(args.logoStorageId || args.removeLogo),
+        updatedCover: Boolean(args.coverStorageId || args.removeCover),
+      },
+    });
+
+    return await ctx.db.get(args.restaurantId);
+  },
+});
+
 export const createFoodCategory = mutation({
   args: {
     restaurantId: v.id("restaurants"),
@@ -339,6 +416,7 @@ export const upsertFoodItem = mutation({
     priceMinor: v.number(),
     imageUrl: v.optional(v.string()),
     imageStorageId: v.optional(v.id("_storage")),
+    removeImage: v.optional(v.boolean()),
     dietaryTags: v.optional(v.array(v.string())),
     isAvailable: v.boolean(),
     isSoldOut: v.boolean(),
@@ -355,8 +433,17 @@ export const upsertFoodItem = mutation({
 
     const now = Date.now();
     let resolvedImageUrl = args.imageUrl;
-    if (args.imageStorageId) {
-      resolvedImageUrl = (await ctx.storage.getUrl(args.imageStorageId)) ?? args.imageUrl;
+    let resolvedStorageId = args.imageStorageId;
+
+    if (args.removeImage) {
+      resolvedImageUrl = undefined;
+      resolvedStorageId = undefined;
+    } else if (args.imageStorageId) {
+      const storageUrl = await ctx.storage.getUrl(args.imageStorageId);
+      if (!storageUrl) {
+        throw new ConvexError("UPLOAD_ERROR: Uploaded food image could not be resolved.");
+      }
+      resolvedImageUrl = storageUrl;
     }
 
     if (args.foodItemId) {
@@ -364,14 +451,24 @@ export const upsertFoodItem = mutation({
       if (!existing || existing.restaurantId !== args.restaurantId) {
         throw new ConvexError("FORBIDDEN: Menu item does not belong to this restaurant.");
       }
+      // Clean up previous Convex Storage file if removed or replaced
+      if (
+        existing.imageStorageId &&
+        (args.removeImage ||
+          (resolvedStorageId && resolvedStorageId !== existing.imageStorageId))
+      ) {
+        await ctx.storage.delete(existing.imageStorageId);
+      }
       await ctx.db.patch(args.foodItemId, {
         foodCategoryId: args.foodCategoryId,
         categoryName: args.categoryName.trim(),
         name: args.name.trim(),
         description: args.description.trim(),
         priceMinor: args.priceMinor,
-        imageUrl: resolvedImageUrl,
-        imageStorageId: args.imageStorageId,
+        imageUrl: args.removeImage ? undefined : (resolvedImageUrl ?? existing.imageUrl),
+        imageStorageId: args.removeImage
+          ? undefined
+          : (resolvedStorageId ?? existing.imageStorageId),
         dietaryTags: args.dietaryTags ?? existing.dietaryTags,
         isAvailable: args.isAvailable,
         isSoldOut: args.isSoldOut,
@@ -390,7 +487,7 @@ export const upsertFoodItem = mutation({
       priceMinor: args.priceMinor,
       currencyCode: "SLE",
       imageUrl: resolvedImageUrl,
-      imageStorageId: args.imageStorageId,
+      imageStorageId: resolvedStorageId,
       dietaryTags: args.dietaryTags ?? [],
       isAvailable: args.isAvailable,
       isSoldOut: args.isSoldOut,

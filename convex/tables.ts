@@ -56,7 +56,8 @@ export const listRestaurantTables = query({
           .filter((q) =>
             q.or(
               q.eq(q.field("status"), "open"),
-              q.eq(q.field("status"), "partially_paid")
+              q.eq(q.field("status"), "partially_paid"),
+              q.eq(q.field("status"), "paid")
             )
           )
           .first();
@@ -67,6 +68,63 @@ export const listRestaurantTables = query({
         };
       })
     );
+  },
+});
+
+/**
+ * Staff-only view of a specific table, its active session, current ordered items,
+ * payment progress, and available restaurant menu items for placing additional table orders.
+ */
+export const getTableSessionDetailsForStaff = query({
+  args: {
+    restaurantId: v.id("restaurants"),
+    tableId: v.id("restaurant_tables"),
+  },
+  handler: async (ctx, args) => {
+    await requireRestaurantPermission(ctx, args.restaurantId, "canManageTables");
+
+    const table = await ctx.db.get(args.tableId);
+    if (!table || table.restaurantId !== args.restaurantId) {
+      throw new ConvexError("NOT_FOUND: Table does not belong to this restaurant.");
+    }
+
+    const activeSession = await ctx.db
+      .query("table_sessions")
+      .withIndex("by_table", (q) => q.eq("tableId", table._id))
+      .filter((q) =>
+        q.or(
+          q.eq(q.field("status"), "open"),
+          q.eq(q.field("status"), "partially_paid"),
+          q.eq(q.field("status"), "paid")
+        )
+      )
+      .first();
+
+    const sessionItems = activeSession
+      ? await ctx.db
+          .query("table_order_items")
+          .withIndex("by_session", (q) => q.eq("tableSessionId", activeSession._id))
+          .collect()
+      : [];
+
+    const menuItems = (
+      await ctx.db
+        .query("food_items")
+        .withIndex("by_restaurant_and_available", (q) =>
+          q
+            .eq("restaurantId", args.restaurantId)
+            .eq("isAvailable", true)
+            .eq("isArchived", false)
+        )
+        .collect()
+    ).filter((m) => !m.isSoldOut);
+
+    return {
+      table,
+      activeSession,
+      sessionItems,
+      menuItems,
+    };
   },
 });
 

@@ -43,8 +43,11 @@ class ChopPayLogo extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
-            RichText(
-              text: TextSpan(
+            Flexible(
+              child: RichText(
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                text: TextSpan(
                 style: TextStyle(
                   fontSize: size * 0.85,
                   fontWeight: FontWeight.w800,
@@ -60,6 +63,7 @@ class ChopPayLogo extends StatelessWidget {
                     style: TextStyle(color: ChopPayColors.primaryGreen),
                   ),
                 ],
+              ),
               ),
             ),
           ],

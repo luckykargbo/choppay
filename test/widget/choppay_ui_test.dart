@@ -84,4 +84,29 @@ void main() {
     expect(find.text('What food can I buy with NLe 100?'), findsOneWidget);
     expect(find.textContaining('always search real live menus'), findsOneWidget);
   });
+
+  testWidgets('Core screens render cleanly without overflow on compact 360x640 Android devices', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final screen in const <Widget>[
+      WelcomeScreen(),
+      AuthScreen(),
+      OnboardingScreen(),
+      AiAssistantScreen(),
+    ]) {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ChopPayTheme.lightTheme(),
+            home: screen,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    }
+  });
 }

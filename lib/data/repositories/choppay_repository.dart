@@ -161,6 +161,22 @@ class ChopPayRepository {
         .toList();
   }
 
+  Future<UserProfile> updateProfile({
+    String? fullName,
+    String? phoneNumber,
+    String? defaultCity,
+    String? defaultDistrict,
+  }) async {
+    final res = await _convex.mutation('profiles:updateProfile', {
+      if (fullName != null && fullName.isNotEmpty) 'fullName': fullName,
+      if (phoneNumber != null) 'phoneNumber': phoneNumber,
+      if (defaultCity != null && defaultCity.isNotEmpty) 'defaultCity': defaultCity,
+      if (defaultDistrict != null && defaultDistrict.isNotEmpty)
+        'defaultDistrict': defaultDistrict,
+    });
+    return UserProfile.fromJson(Map<String, dynamic>.from(res as Map));
+  }
+
   Future<List<Map<String, dynamic>>> listAddresses() async {
     final res = await _convex.query('profiles:listAddresses');
     return (res as List)
@@ -269,7 +285,42 @@ class ChopPayRepository {
     return Map<String, dynamic>.from(res as Map);
   }
 
+  Future<List<Map<String, dynamic>>> getAiConversationMessages(
+    String conversationId,
+  ) async {
+    final res = await _convex.query('aiAssistant:getConversationMessages', {
+      'conversationId': conversationId,
+    });
+    return (res as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<void> clearAiConversations() async {
+    await _convex.mutation('aiAssistant:clearConversations');
+  }
+
   // ================= CART & ORDERS =================
+
+  Future<Map<String, dynamic>?> getServerCart() async {
+    final res = await _convex.query('cart:getCart');
+    if (res == null) return null;
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<void> updateServerCartItemQuantity({
+    required String cartItemId,
+    required int quantity,
+  }) async {
+    await _convex.mutation('cart:updateCartItemQuantity', {
+      'cartItemId': cartItemId,
+      'quantity': quantity,
+    });
+  }
+
+  Future<void> clearServerCart() async {
+    await _convex.mutation('cart:clearCart');
+  }
 
   Future<void> addToCart({
     required String restaurantId,
@@ -419,6 +470,17 @@ class ChopPayRepository {
       'restaurantId': restaurantId,
     });
     return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<String> addReconciliationNote({
+    required String transactionId,
+    required String reason,
+  }) async {
+    final res = await _convex.mutation('transactions:addReconciliationNote', {
+      'transactionId': transactionId,
+      'reason': reason,
+    });
+    return res.toString();
   }
 
   Future<String> ensureRestaurantQrToken(String restaurantId) async {
@@ -574,6 +636,39 @@ class ChopPayRepository {
     return RestaurantTableModel.fromJson(Map<String, dynamic>.from(res as Map));
   }
 
+  Future<void> archiveFoodItem({
+    required String restaurantId,
+    required String foodItemId,
+  }) async {
+    await _convex.mutation('restaurants:archiveFoodItem', {
+      'restaurantId': restaurantId,
+      'foodItemId': foodItemId,
+    });
+  }
+
+  Future<String> upsertFoodAddon({
+    required String restaurantId,
+    required String foodItemId,
+    String? addonId,
+    required String name,
+    required int priceMinor,
+    bool isAvailable = true,
+    bool isRequired = false,
+    int maxQuantity = 5,
+  }) async {
+    final res = await _convex.mutation('restaurants:upsertFoodAddon', {
+      'restaurantId': restaurantId,
+      'foodItemId': foodItemId,
+      if (addonId != null) 'addonId': addonId,
+      'name': name,
+      'priceMinor': priceMinor,
+      'isAvailable': isAvailable,
+      'isRequired': isRequired,
+      'maxQuantity': maxQuantity,
+    });
+    return res.toString();
+  }
+
   Future<void> inviteEmployee({
     required String restaurantId,
     required String inviteeEmail,
@@ -583,6 +678,36 @@ class ChopPayRepository {
       'restaurantId': restaurantId,
       'inviteeEmail': inviteeEmail,
       'role': role,
+    });
+  }
+
+  Future<Map<String, dynamic>> listRestaurantStaff(String restaurantId) async {
+    final res = await _convex.query('staff:listRestaurantStaff', {
+      'restaurantId': restaurantId,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> acceptEmployeeInvitation(String inviteToken) async {
+    final res = await _convex.mutation('staff:acceptEmployeeInvitation', {
+      'inviteToken': inviteToken,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<void> updateStaffPermissions({
+    required String restaurantId,
+    required String staffId,
+    required String role,
+    required Map<String, bool> permissions,
+    required bool isActive,
+  }) async {
+    await _convex.mutation('staff:updateStaffPermissions', {
+      'restaurantId': restaurantId,
+      'staffId': staffId,
+      'role': role,
+      'permissions': permissions,
+      'isActive': isActive,
     });
   }
 

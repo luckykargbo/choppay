@@ -37,10 +37,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         return authState.isAuthenticated ? '/customer' : '/welcome';
       }
 
-      if (!authState.isAuthenticated &&
-          !isPublic &&
-          path != '/customer' &&
-          path != '/qr-scanner') {
+      final isGuestBrowseable = isPublic ||
+          path == '/customer' ||
+          path == '/qr-scanner' ||
+          path.startsWith('/table-session/') ||
+          (path.startsWith('/restaurant/') && !path.contains('/table/'));
+
+      if (!authState.isAuthenticated && !isGuestBrowseable) {
         return '/welcome';
       }
       return null;

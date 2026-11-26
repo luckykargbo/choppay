@@ -28,6 +28,40 @@ class _OrderTrackingScreenState extends ConsumerState<OrderTrackingScreen> {
     'completed',
   ];
 
+  int _selectedStars = 5;
+  final _reviewCtrl = TextEditingController();
+  bool _submittingReview = false;
+  bool _reviewSubmitted = false;
+
+  @override
+  void dispose() {
+    _reviewCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitReview(String orderId) async {
+    setState(() => _submittingReview = true);
+    try {
+      await ref.read(chopPayRepositoryProvider).submitReview(
+            orderId: orderId,
+            rating: _selectedStars,
+            comment: _reviewCtrl.text.trim(),
+          );
+      if (!mounted) return;
+      setState(() {
+        _submittingReview = false;
+        _reviewSubmitted = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Thank you! Your verified review was saved.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _submittingReview = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final repo = ref.watch(chopPayRepositoryProvider);
@@ -253,6 +287,58 @@ class _OrderTrackingScreenState extends ConsumerState<OrderTrackingScreen> {
                     ],
                   ),
                 ),
+
+                if (order.status == 'completed' && !_reviewSubmitted) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: ChopPayColors.subtleSuccessGreen,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: ChopPayColors.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Rate & Review Your Order',
+                            style: Theme.of(context).textTheme.titleMedium),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: List.generate(5, (idx) {
+                            final star = idx + 1;
+                            return IconButton(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                              icon: Icon(
+                                star <= _selectedStars
+                                    ? Icons.star_rounded
+                                    : Icons.star_border_rounded,
+                                color: ChopPayColors.primaryGreen,
+                                size: 30,
+                              ),
+                              onPressed: () => setState(() => _selectedStars = star),
+                            );
+                          }),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _reviewCtrl,
+                          maxLines: 2,
+                          decoration: const InputDecoration(
+                            labelText: 'Optional feedback on food & service',
+                            fillColor: ChopPayColors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        ChopPayPrimaryButton(
+                          label: 'Submit Verified Review',
+                          isLoading: _submittingReview,
+                          onPressed: () => _submitReview(order.id),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
 
                 if (history.isNotEmpty) ...[
                   const SizedBox(height: 16),

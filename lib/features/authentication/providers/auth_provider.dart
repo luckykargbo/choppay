@@ -68,13 +68,49 @@ class AuthController extends StateNotifier<AuthState> {
         fullName: result.displayName,
         avatarUrl: result.photoUrl,
       );
+      String? restId;
+      final bundle = await _repo.getCurrentProfileBundle();
+      if (bundle != null) {
+        final owned = bundle['ownedRestaurants'] as List?;
+        final staff = bundle['staffLinks'] as List?;
+        if (owned != null && owned.isNotEmpty) {
+          restId = (owned.first as Map)['_id']?.toString();
+        } else if (staff != null && staff.isNotEmpty) {
+          restId = (staff.first as Map)['restaurantId']?.toString();
+        }
+      }
       state = state.copyWith(
         profile: profile,
+        activeRestaurantId: restId,
         selectedCity: profile.defaultCity,
       );
     } catch (_) {
       // Keep user on public welcome screen if token expired or offline
     }
+  }
+
+  /// Refreshes profile & restaurant/staff links after profile edit or staff invite acceptance.
+  Future<void> refreshProfileBundle() async {
+    try {
+      final bundle = await _repo.getCurrentProfileBundle();
+      if (bundle == null || bundle['profile'] == null) return;
+      final profile = UserProfile.fromJson(
+        Map<String, dynamic>.from(bundle['profile'] as Map),
+      );
+      String? restId = state.activeRestaurantId;
+      final owned = bundle['ownedRestaurants'] as List?;
+      final staff = bundle['staffLinks'] as List?;
+      if (owned != null && owned.isNotEmpty) {
+        restId = (owned.first as Map)['_id']?.toString();
+      } else if (staff != null && staff.isNotEmpty) {
+        restId = (staff.first as Map)['restaurantId']?.toString();
+      }
+      state = state.copyWith(
+        profile: profile,
+        activeRestaurantId: restId,
+        selectedCity: profile.defaultCity,
+      );
+    } catch (_) {}
   }
 
   /// Sole authentication provider: Google OAuth -> verified Convex OIDC session.

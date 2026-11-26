@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -201,6 +202,22 @@ class _RestaurantOrdersTab extends ConsumerStatefulWidget {
 }
 
 class _RestaurantOrdersTabState extends ConsumerState<_RestaurantOrdersTab> {
+  Timer? _autoRefresh;
+
+  @override
+  void initState() {
+    super.initState();
+    _autoRefresh = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _autoRefresh?.cancel();
+    super.dispose();
+  }
+
   Future<void> _transition(String orderId, String nextStatus, {String? reason}) async {
     await ref.read(chopPayRepositoryProvider).updateOrderStatus(
           orderId: orderId,
@@ -214,7 +231,16 @@ class _RestaurantOrdersTabState extends ConsumerState<_RestaurantOrdersTab> {
   Widget build(BuildContext context) {
     final repo = ref.watch(chopPayRepositoryProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Incoming & Active Orders')),
+      appBar: AppBar(
+        title: const Text('Incoming & Active Orders'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh orders',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => setState(() {}),
+          ),
+        ],
+      ),
       body: FutureBuilder<List<OrderModel>>(
         future: repo.listRestaurantOrders(widget.restaurantId),
         builder: (ctx, snap) {
@@ -685,23 +711,124 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
                 subtitle: Text(
                   '${m.categoryName} • ${AppConstants.formatMoney(m.priceMinor)} (Tap to edit)',
                 ),
-                trailing: Switch(
-                  activeThumbColor: ChopPayColors.primaryGreen,
-                  value: m.canOrder,
-                  onChanged: (available) async {
-                    await repo.upsertFoodItem(
-                      restaurantId: widget.restaurantId,
-                      foodItemId: m.id,
-                      categoryName: m.categoryName,
-                      name: m.name,
-                      description: m.description,
-                      priceMinor: m.priceMinor,
-                      imageUrl: m.imageUrl,
-                      isAvailable: available,
-                      isSoldOut: !available,
-                    );
-                    if (mounted) setState(() {});
-                  },
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Add Meal Extra / Add-on',
+                      icon: const Icon(Icons.add_box_outlined,
+                          size: 20, color: ChopPayColors.secondaryGreen),
+                      onPressed: () async {
+                        final addonNameCtrl = TextEditingController();
+                        final addonPriceCtrl = TextEditingController();
+                        await showDialog<void>(
+                          context: context,
+                          builder: (aCtx) => AlertDialog(
+                            title: Text('Add-on for ${m.name}'),
+                            content: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextField(
+                                  controller: addonNameCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Add-on Name (e.g. Fried Plantain)',
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: addonPriceCtrl,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Price (NLe)',
+                                    prefixText: 'NLe ',
+                                  ),
+                                ),
+                              ],
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(aCtx),
+                                child: const Text('Cancel'),
+                              ),
+                              ElevatedButton(
+                                onPressed: () async {
+                                  final n = addonNameCtrl.text.trim();
+                                  final p = double.tryParse(addonPriceCtrl.text.trim());
+                                  if (n.isEmpty || p == null || p < 0) return;
+                                  await repo.upsertFoodAddon(
+                                    restaurantId: widget.restaurantId,
+                                    foodItemId: m.id,
+                                    name: n,
+                                    priceMinor: (p * 100).round(),
+                                  );
+                                  if (!aCtx.mounted) return;
+                                  Navigator.pop(aCtx);
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('Add-on "$n" saved')),
+                                    );
+                                  }
+                                },
+                                child: const Text('Save'),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    IconButton(
+                      tooltip: 'Archive Meal',
+                      icon: const Icon(Icons.archive_outlined,
+                          size: 20, color: ChopPayColors.error),
+                      onPressed: () async {
+                        final confirm = await showDialog<bool>(
+                          context: context,
+                          builder: (cCtx) => AlertDialog(
+                            title: const Text('Archive Menu Item?'),
+                            content: Text(
+                              'Archive "${m.name}"? Past orders and receipts remain preserved.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(cCtx, false),
+                                child: const Text('Cancel'),
+                              ),
+                              ElevatedButton(
+                                onPressed: () => Navigator.pop(cCtx, true),
+                                child: const Text('Archive'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirm == true) {
+                          await repo.archiveFoodItem(
+                            restaurantId: widget.restaurantId,
+                            foodItemId: m.id,
+                          );
+                          if (mounted) setState(() {});
+                        }
+                      },
+                    ),
+                    Switch(
+                      activeThumbColor: ChopPayColors.primaryGreen,
+                      value: m.canOrder,
+                      onChanged: (available) async {
+                        await repo.upsertFoodItem(
+                          restaurantId: widget.restaurantId,
+                          foodItemId: m.id,
+                          categoryName: m.categoryName,
+                          name: m.name,
+                          description: m.description,
+                          priceMinor: m.priceMinor,
+                          imageUrl: m.imageUrl,
+                          isAvailable: available,
+                          isSoldOut: !available,
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                  ],
                 ),
               );
             },
@@ -1432,8 +1559,60 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
                               subtitle: Text(
                                 '${t['paymentMethod']} • ${t['paymentReference']}${t['isSimulated'] == true ? ' [SIM]' : ''}',
                               ),
-                              trailing: canRefund
-                                  ? TextButton(
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Add Reconciliation Note',
+                                    icon: const Icon(Icons.note_add_outlined, size: 18),
+                                    onPressed: () async {
+                                      final noteCtrl = TextEditingController();
+                                      final ok = await showDialog<bool>(
+                                        context: context,
+                                        builder: (nCtx) => AlertDialog(
+                                          title: const Text('Reconciliation Audit Note'),
+                                          content: TextField(
+                                            controller: noteCtrl,
+                                            maxLines: 2,
+                                            decoration: const InputDecoration(
+                                              labelText: 'Immutable Audit Note *',
+                                            ),
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(nCtx, false),
+                                              child: const Text('Cancel'),
+                                            ),
+                                            ElevatedButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(nCtx, true),
+                                              child: const Text('Save Note'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      if (ok == true &&
+                                          noteCtrl.text.trim().length >= 4) {
+                                        await repo.addReconciliationNote(
+                                          transactionId: t['_id'].toString(),
+                                          reason: noteCtrl.text.trim(),
+                                        );
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Reconciliation note recorded',
+                                              ),
+                                            ),
+                                          );
+                                          setState(() {});
+                                        }
+                                      }
+                                    },
+                                  ),
+                                  if (canRefund)
+                                    TextButton(
                                       onPressed: () async {
                                         final reasonCtrl = TextEditingController();
                                         final ok = await showDialog<bool>(
@@ -1481,13 +1660,16 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
                                       },
                                       child: const Text('Refund'),
                                     )
-                                  : ChopPayStatusBadge(
+                                  else
+                                    ChopPayStatusBadge(
                                       label: status.toUpperCase(),
                                       isPositive: status == 'succeeded',
                                       isError: status == 'failed' ||
                                           status == 'cancelled' ||
                                           status == 'expired',
                                     ),
+                                ],
+                              ),
                             );
                           }),
                       ],
@@ -1561,6 +1743,101 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
                     }
                   },
                   child: const Text('Send Staff Invitation'),
+                ),
+                const Divider(height: 24),
+                Text('Active Team & Pending Invites',
+                    style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                FutureBuilder<Map<String, dynamic>>(
+                  future: repo.listRestaurantStaff(widget.restaurantId),
+                  builder: (ctx, staffSnap) {
+                    if (staffSnap.connectionState == ConnectionState.waiting) {
+                      return const LinearProgressIndicator(
+                        color: ChopPayColors.primaryGreen,
+                      );
+                    }
+                    if (staffSnap.hasError) {
+                      return Text(
+                        'Staff management restricted: ${staffSnap.error}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      );
+                    }
+                    final staffList = (staffSnap.data?['staff'] as List? ?? [])
+                        .map((e) => Map<String, dynamic>.from(e as Map))
+                        .toList();
+                    final pendingInvites =
+                        (staffSnap.data?['pendingInvitations'] as List? ?? [])
+                            .map((e) => Map<String, dynamic>.from(e as Map))
+                            .toList();
+                    if (staffList.isEmpty && pendingInvites.isEmpty) {
+                      return Text(
+                        'No team members added yet.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ...staffList.map((s) {
+                          final perms = Map<String, bool>.from(
+                            (s['permissions'] as Map? ?? const {}).map(
+                              (k, v) => MapEntry(k.toString(), v == true),
+                            ),
+                          );
+                          return ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              '${s['fullName'] ?? 'Staff'} (${s['role']})',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            subtitle: Text(
+                              '${s['email'] ?? ''} • Financials: ${perms['canViewFinancials'] == true ? 'Yes' : 'No'}',
+                            ),
+                            trailing: IconButton(
+                              tooltip: 'Toggle Financial Permission',
+                              icon: const Icon(Icons.tune_rounded, size: 18),
+                              onPressed: () async {
+                                final updatedPerms = {
+                                  'canManageMenu': perms['canManageMenu'] == true,
+                                  'canManageOrders': perms['canManageOrders'] == true,
+                                  'canManageTables': perms['canManageTables'] == true,
+                                  'canViewFinancials':
+                                      !(perms['canViewFinancials'] == true),
+                                  'canManageStaff': perms['canManageStaff'] == true,
+                                  'canEditRestaurantSettings':
+                                      perms['canEditRestaurantSettings'] == true,
+                                };
+                                await repo.updateStaffPermissions(
+                                  restaurantId: widget.restaurantId,
+                                  staffId: s['_id'].toString(),
+                                  role: (s['role'] ?? 'cashier').toString(),
+                                  permissions: updatedPerms,
+                                  isActive: s['isActive'] != false,
+                                );
+                                if (mounted) setState(() {});
+                              },
+                            ),
+                          );
+                        }),
+                        ...pendingInvites.map(
+                          (inv) => ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              'Pending: ${inv['inviteeEmail'] ?? ''}',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            subtitle: Text('Role: ${inv['role'] ?? ''}'),
+                            trailing: const ChopPayStatusBadge(
+                              label: 'INVITED',
+                              isWarning: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ],
             ),

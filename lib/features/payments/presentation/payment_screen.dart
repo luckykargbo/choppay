@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -69,11 +70,22 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
   String _status = 'select'; // select | processing | succeeded | failed | cancelled | expired
   String? _receiptNumber;
   String? _errorMsg;
+  Timer? _pollTimer;
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
     _phoneCtrl.dispose();
     super.dispose();
+  }
+
+  void _startLiveStatusPolling() {
+    _pollTimer?.cancel();
+    if (_isSimulated || _transactionRef == null) return;
+    _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (!mounted || _status != 'processing' || _verifying) return;
+      _verifyLiveMonimeStatus(silent: true);
+    });
   }
 
   Future<void> _initiatePayment() async {
@@ -109,6 +121,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
         _status = 'processing';
         _initiating = false;
       });
+      _startLiveStatusPolling();
 
       if (!_isSimulated && _checkoutUrl != null && _checkoutUrl!.isNotEmpty) {
         final uri = Uri.parse(_checkoutUrl!);
@@ -125,12 +138,14 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
   }
 
   /// Queries backend Monime GET verification endpoint — never trusts client return!
-  Future<void> _verifyLiveMonimeStatus() async {
+  Future<void> _verifyLiveMonimeStatus({bool silent = false}) async {
     if (_transactionRef == null) return;
-    setState(() {
-      _verifying = true;
-      _errorMsg = null;
-    });
+    if (!silent) {
+      setState(() {
+        _verifying = true;
+        _errorMsg = null;
+      });
+    }
     try {
       final res = await ref
           .read(chopPayRepositoryProvider)
@@ -139,15 +154,20 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
       final settlement = res['settlement'] is Map
           ? Map<String, dynamic>.from(res['settlement'] as Map)
           : null;
+      if (!mounted) return;
+      if (status != 'processing') {
+        _pollTimer?.cancel();
+      }
       setState(() {
         _verifying = false;
         _status = status;
         _receiptNumber = settlement?['receiptNumber']?.toString();
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _verifying = false;
-        _errorMsg = e.toString();
+        if (!silent) _errorMsg = e.toString();
       });
     }
   }

@@ -153,11 +153,14 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
           IconButton(
             tooltip: 'Clear conversation',
             icon: const Icon(Icons.delete_outline_rounded),
-            onPressed: () {
+            onPressed: () async {
               setState(() {
                 _conversationId = null;
                 _messages.removeRange(1, _messages.length);
               });
+              try {
+                await ref.read(chopPayRepositoryProvider).clearAiConversations();
+              } catch (_) {}
             },
           ),
         ],

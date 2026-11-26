@@ -1720,3 +1720,104 @@ export const runFull16ScenarioE2EAudit = internalMutation({
   },
 });
 
+/**
+ * CLI-only Monime Financial Accounts lookup (and optional SLE wallet creation).
+ * Reads MONIME_ACCESS_TOKEN and MONIME_SPACE_ID directly from Convex Cloud env vars
+ * — NEVER exposes secrets in logs or responses.
+ */
+export const inspectMonimeFinancialAccounts = internalAction({
+  args: { createIfMissing: v.optional(v.boolean()) },
+  handler: async (_ctx, args): Promise<Record<string, unknown>> => {
+    const token = getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN);
+    const spaceId = getConfiguredEnv(process.env.MONIME_SPACE_ID);
+    if (!token || !spaceId) {
+      return { ok: false, error: "MONIME_ACCESS_TOKEN or MONIME_SPACE_ID not configured" };
+    }
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "Monime-Space-Id": spaceId,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    };
+
+    const listResp = await fetch(
+      "https://api.monime.io/v1/financial-accounts?limit=20",
+      { method: "GET", headers }
+    );
+    const listText = await listResp.text();
+    if (!listResp.ok) {
+      return {
+        ok: false,
+        stage: "list",
+        httpStatus: listResp.status,
+        bodyPreview: listText.slice(0, 400),
+      };
+    }
+
+    const parsed = JSON.parse(listText) as {
+      result?: Array<{ id: string; name?: string; currency?: string }>;
+    };
+    const accounts = (parsed.result ?? []).map((a) => ({
+      id: a.id,
+      name: a.name ?? "",
+      currency: a.currency ?? "",
+    }));
+
+    const existingSle = accounts.find(
+      (a) => a.currency.toUpperCase() === "SLE"
+    );
+    if (existingSle) {
+      return {
+        ok: true,
+        action: "found_existing_sle",
+        sleFinancialAccountId: existingSle.id,
+        accounts,
+      };
+    }
+
+    if (args.createIfMissing) {
+      const createResp = await fetch(
+        "https://api.monime.io/v1/financial-accounts",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            name: "ChopPay Main SLE Wallet",
+            currency: "SLE",
+            reference: "choppay-sle-main",
+            description:
+              "Primary Sierra Leone Leone account for ChopPay collections and refunds",
+          }),
+        }
+      );
+      const createText = await createResp.text();
+      if (!createResp.ok) {
+        return {
+          ok: false,
+          stage: "create",
+          httpStatus: createResp.status,
+          bodyPreview: createText.slice(0, 400),
+          accounts,
+        };
+      }
+      const created = JSON.parse(createText) as {
+        result?: { id: string; name?: string; currency?: string };
+      };
+      return {
+        ok: true,
+        action: "created_sle",
+        sleFinancialAccountId: created.result?.id ?? null,
+        accounts,
+      };
+    }
+
+    return {
+      ok: true,
+      action: "none_found",
+      sleFinancialAccountId: null,
+      accounts,
+    };
+  },
+});
+

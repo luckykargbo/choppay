@@ -1,6 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import {
+  enforceRateLimit,
   generateReference,
   requireProfile,
   requireRestaurantPermission,
@@ -29,6 +31,7 @@ export const createOrderFromCart = mutation({
   },
   handler: async (ctx, args) => {
     const profile = await requireProfile(ctx);
+    await enforceRateLimit(ctx, `order_create:${profile._id}`, 10, 60 * 1000);
     const now = Date.now();
 
     const cart = await ctx.db
@@ -236,6 +239,17 @@ export const createOrderFromCart = mutation({
       metadata: { orderReference, totalAmountMinor, orderType: args.orderType },
     });
 
+    if (profile.email) {
+      await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+        dedupeKey: `order_created_${orderReference}`,
+        toEmail: profile.email,
+        templateType: "order_confirmation",
+        subject: `ChopPay Order Created — ${orderReference}`,
+        textBody: `Your ${args.orderType.replace("_", " ")} order ${orderReference} at ${restaurant.name} (NLe ${(totalAmountMinor / 100).toFixed(2)}) has been created.`,
+        htmlBody: `<h2>Order Created: ${orderReference}</h2><p><strong>Restaurant:</strong> ${restaurant.name}</p><p><strong>Total:</strong> NLe ${(totalAmountMinor / 100).toFixed(2)}</p>`,
+      });
+    }
+
     return await ctx.db.get(orderId);
   },
 });
@@ -399,6 +413,18 @@ export const updateOrderStatus = mutation({
       isRead: false,
       createdAt: now,
     });
+
+    const customer = await ctx.db.get(order.customerProfileId);
+    if (customer?.email) {
+      await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+        dedupeKey: `order_status_${order._id}_${args.nextStatus}`,
+        toEmail: customer.email,
+        templateType: "order_status_update",
+        subject: `ChopPay Order ${order.orderReference}: ${args.nextStatus.replace(/_/g, " ")}`,
+        textBody: `${restaurant.name} updated your order ${order.orderReference} status to ${args.nextStatus.replace(/_/g, " ")}.${args.reason ? ` Note: ${args.reason}` : ""}`,
+        htmlBody: `<p><strong>${restaurant.name}</strong> updated order <strong>${order.orderReference}</strong> to <strong>${args.nextStatus.replace(/_/g, " ")}</strong>.</p>`,
+      });
+    }
 
     return await ctx.db.get(order._id);
   },

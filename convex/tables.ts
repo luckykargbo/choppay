@@ -129,13 +129,81 @@ export const getTableSessionDetailsForStaff = query({
 });
 
 /**
- * Validates a scanned table QR token on the backend and loads the restaurant,
- * menu items, and active table session + current outstanding bill.
+ * Ensures a restaurant has a unique, non-guessable restaurant-level QR token
+ * (`choppay_rest_...`) so dine-in customers can scan a storefront/menu QR and pick their table.
+ */
+export const ensureRestaurantQrToken = mutation({
+  args: { restaurantId: v.id("restaurants") },
+  handler: async (ctx, args) => {
+    const { restaurant } = await requireRestaurantPermission(
+      ctx,
+      args.restaurantId,
+      "canManageTables"
+    );
+    if (restaurant.restaurantQrToken) {
+      return { restaurantQrToken: restaurant.restaurantQrToken };
+    }
+    const token = generateOpaqueToken("choppay_rest");
+    await ctx.db.patch(args.restaurantId, {
+      restaurantQrToken: token,
+      updatedAt: Date.now(),
+    });
+    return { restaurantQrToken: token };
+  },
+});
+
+/**
+ * Validates either a Table-specific QR token (`choppay_tbl_...`) OR a
+ * Restaurant-level QR token (`choppay_rest_...`) on the backend.
+ * Returns the restaurant, menu, and either the exact table + bill or the table list for selection.
  */
 export const validateTableQr = query({
   args: { qrToken: v.string() },
   handler: async (ctx, args) => {
     const cleanToken = args.qrToken.trim();
+
+    // Case 1: Restaurant-level QR token (lets customer browse menu & pick a table)
+    if (cleanToken.startsWith("choppay_rest_")) {
+      const restaurant = await ctx.db
+        .query("restaurants")
+        .withIndex("by_qr_token", (q) => q.eq("restaurantQrToken", cleanToken))
+        .unique();
+
+      if (!restaurant || restaurant.verificationStatus !== "approved") {
+        throw new ConvexError(
+          "INVALID_QR: This restaurant QR code is invalid or inactive."
+        );
+      }
+
+      const tables = await ctx.db
+        .query("restaurant_tables")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", restaurant._id))
+        .filter((q) => q.eq(q.field("isActive"), true))
+        .collect();
+
+      const menuItems = await ctx.db
+        .query("food_items")
+        .withIndex("by_restaurant_and_available", (q) =>
+          q
+            .eq("restaurantId", restaurant._id)
+            .eq("isAvailable", true)
+            .eq("isArchived", false)
+        )
+        .collect();
+
+      return {
+        qrScope: "restaurant" as const,
+        restaurant,
+        table: null,
+        availableTables: tables,
+        activeSession: null,
+        sessionItems: [],
+        sessionPayments: [],
+        menuItems: menuItems.filter((m) => !m.isSoldOut),
+      };
+    }
+
+    // Case 2: Table-specific QR token (`choppay_tbl_...`)
     const table = await ctx.db
       .query("restaurant_tables")
       .withIndex("by_qr_token", (q) => q.eq("qrToken", cleanToken))
@@ -189,8 +257,10 @@ export const validateTableQr = query({
       .collect();
 
     return {
+      qrScope: "table" as const,
       restaurant,
       table,
+      availableTables: [table],
       activeSession,
       sessionItems,
       sessionPayments,

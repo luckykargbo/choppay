@@ -788,11 +788,65 @@ class _RestaurantTablesTabState extends ConsumerState<_RestaurantTablesTab> {
     );
   }
 
+  Future<void> _showRestaurantQr() async {
+    try {
+      final token = await ref
+          .read(chopPayRepositoryProvider)
+          .ensureRestaurantQrToken(widget.restaurantId);
+      if (!mounted) return;
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Restaurant Storefront QR'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              QrImageView(
+                data: token,
+                version: QrVersions.auto,
+                size: 210,
+                eyeStyle: const QrEyeStyle(
+                  eyeShape: QrEyeShape.square,
+                  color: ChopPayColors.darkGreen,
+                ),
+                dataModuleStyle: const QrDataModuleStyle(
+                  dataModuleShape: QrDataModuleShape.square,
+                  color: ChopPayColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Customers scan this QR to open your menu and select their table.\n$token',
+                textAlign: TextAlign.center,
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final repo = ref.watch(chopPayRepositoryProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Tables & QR Codes')),
+      appBar: AppBar(
+        title: const Text('Tables & QR Codes'),
+        actions: [
+          TextButton.icon(
+            onPressed: _showRestaurantQr,
+            icon: const Icon(Icons.storefront_outlined, size: 18),
+            label: const Text('Store QR'),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         backgroundColor: ChopPayColors.primaryGreen,
         foregroundColor: ChopPayColors.white,
@@ -1289,7 +1343,7 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
             },
           ),
 
-          // 2. Permission-Gated Financial Transactions Report
+          // 2. Permission-Gated Centralized Transaction Ledger, Reconciliation & Refunds
           Container(
             margin: const EdgeInsets.only(bottom: 16),
             padding: const EdgeInsets.all(16),
@@ -1301,11 +1355,11 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Sales & Payment Transactions',
+                Text('Financial Ledger & Reconciliation',
                     style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 8),
-                FutureBuilder<List<PaymentRecordModel>>(
-                  future: repo.listRestaurantTransactions(widget.restaurantId),
+                FutureBuilder<Map<String, dynamic>>(
+                  future: repo.getRestaurantLedger(widget.restaurantId),
                   builder: (ctx, snap) {
                     if (snap.connectionState == ConnectionState.waiting) {
                       return const LinearProgressIndicator(
@@ -1318,30 +1372,125 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
                         style: Theme.of(context).textTheme.bodySmall,
                       );
                     }
-                    final txns = snap.data ?? [];
-                    if (txns.isEmpty) {
-                      return Text(
-                        'No payment transactions recorded yet.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      );
-                    }
+                    final summary = Map<String, dynamic>.from(
+                      (snap.data?['summary'] as Map?) ?? const {},
+                    );
+                    final txns = (snap.data?['transactions'] as List? ?? [])
+                        .map((e) => Map<String, dynamic>.from(e as Map))
+                        .toList();
+
                     return Column(
-                      children: txns.take(8).map((p) {
-                        return ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            '${p.transactionReference} • ${AppConstants.formatMoney(p.amountMinor)}',
-                            style: Theme.of(context).textTheme.titleSmall,
-                          ),
-                          subtitle: Text(p.paymentMethodLabel),
-                          trailing: ChopPayStatusBadge(
-                            label: p.status.toUpperCase(),
-                            isPositive: p.status == 'succeeded',
-                            isError: p.status == 'failed' || p.status == 'cancelled',
-                          ),
-                        );
-                      }).toList(),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            ChopPayStatusBadge(
+                              label:
+                                  'Net Settled: ${AppConstants.formatMoney((summary['netSettledMinor'] as num? ?? 0).toInt())}',
+                            ),
+                            ChopPayStatusBadge(
+                              label:
+                                  'Refunded: ${AppConstants.formatMoney((summary['totalRefundedMinor'] as num? ?? 0).toInt())}',
+                              isPositive: false,
+                            ),
+                            ChopPayStatusBadge(
+                              label:
+                                  'Pending: ${AppConstants.formatMoney((summary['pendingMinor'] as num? ?? 0).toInt())}',
+                              isWarning: true,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (txns.isEmpty)
+                          Text(
+                            'No ledger transactions recorded yet.',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          )
+                        else
+                          ...txns.take(8).map((t) {
+                            final status = (t['status'] ?? '').toString();
+                            final amount =
+                                (t['amountPaidMinor'] as num? ??
+                                        t['originalAmountMinor'] as num? ??
+                                        0)
+                                    .toInt();
+                            final refunded =
+                                (t['refundedAmountMinor'] as num? ?? 0).toInt();
+                            final refundable = amount - refunded;
+                            final canRefund = (status == 'succeeded' ||
+                                    status == 'partially_refunded') &&
+                                refundable > 0;
+                            return ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                '${t['transactionCode']} • ${AppConstants.formatMoney(amount)}',
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                              subtitle: Text(
+                                '${t['paymentMethod']} • ${t['paymentReference']}${t['isSimulated'] == true ? ' [SIM]' : ''}',
+                              ),
+                              trailing: canRefund
+                                  ? TextButton(
+                                      onPressed: () async {
+                                        final reasonCtrl = TextEditingController();
+                                        final ok = await showDialog<bool>(
+                                          context: context,
+                                          builder: (dCtx) => AlertDialog(
+                                            title: const Text('Issue Full Refund'),
+                                            content: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  'Refund ${AppConstants.formatMoney(refundable)} for ${t['paymentReference']}?',
+                                                ),
+                                                const SizedBox(height: 10),
+                                                TextField(
+                                                  controller: reasonCtrl,
+                                                  decoration: const InputDecoration(
+                                                    labelText: 'Audit Reason *',
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            actions: [
+                                              TextButton(
+                                                onPressed: () =>
+                                                    Navigator.pop(dCtx, false),
+                                                child: const Text('Cancel'),
+                                              ),
+                                              ElevatedButton(
+                                                onPressed: () =>
+                                                    Navigator.pop(dCtx, true),
+                                                child: const Text('Confirm Refund'),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                        if (ok == true &&
+                                            reasonCtrl.text.trim().length >= 4) {
+                                          await repo.issueRefund(
+                                            paymentId: t['paymentId'].toString(),
+                                            refundAmountMinor: refundable,
+                                            reason: reasonCtrl.text.trim(),
+                                          );
+                                          if (mounted) setState(() {});
+                                        }
+                                      },
+                                      child: const Text('Refund'),
+                                    )
+                                  : ChopPayStatusBadge(
+                                      label: status.toUpperCase(),
+                                      isPositive: status == 'succeeded',
+                                      isError: status == 'failed' ||
+                                          status == 'cancelled' ||
+                                          status == 'expired',
+                                    ),
+                            );
+                          }),
+                      ],
                     );
                   },
                 ),

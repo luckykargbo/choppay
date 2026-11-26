@@ -139,9 +139,85 @@ class _TableSessionScreenState extends ConsumerState<TableSessionScreen> {
           }
 
           final data = snap.data!;
+          final qrScope = (data['qrScope'] ?? 'table').toString();
           final restaurant = RestaurantModel.fromJson(
             Map<String, dynamic>.from(data['restaurant'] as Map),
           );
+
+          // Restaurant-level QR code scanned -> let customer pick their table!
+          if (qrScope == 'restaurant' || data['table'] == null) {
+            final availableTables = (data['availableTables'] as List? ?? [])
+                .map((e) => RestaurantTableModel.fromJson(
+                      Map<String, dynamic>.from(e as Map),
+                    ))
+                .toList();
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: ChopPayColors.darkGreen,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        restaurant.name,
+                        style: const TextStyle(
+                          color: ChopPayColors.white,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Select your table below to view your bill or place a dine-in order.',
+                        style: TextStyle(
+                          color: ChopPayColors.white.withValues(alpha: 0.88),
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (availableTables.isEmpty)
+                  const ChopPayEmptyState(
+                    icon: Icons.table_restaurant_outlined,
+                    title: 'No tables configured yet',
+                    subtitle: 'Ask a server to assign your table.',
+                  )
+                else
+                  ...availableTables.map(
+                    (t) => Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: ListTile(
+                        tileColor: ChopPayColors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: const BorderSide(color: ChopPayColors.border),
+                        ),
+                        leading: const CircleAvatar(
+                          backgroundColor: ChopPayColors.subtleSuccessGreen,
+                          child: Icon(Icons.table_restaurant_rounded,
+                              color: ChopPayColors.darkGreen),
+                        ),
+                        title: Text('Table ${t.tableNumber}',
+                            style: Theme.of(context).textTheme.titleSmall),
+                        subtitle: Text('Seats up to ${t.capacity}'),
+                        trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+                        onTap: () => context.pushReplacement(
+                          '/table-session/${Uri.encodeComponent(t.qrToken)}',
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          }
+
           final table = RestaurantTableModel.fromJson(
             Map<String, dynamic>.from(data['table'] as Map),
           );

@@ -15,6 +15,12 @@ http.route({
       JSON.stringify({
         service: "ChopPay Convex Backend",
         status: "ok",
+        monimeConfigured: Boolean(
+          process.env.MONIME_ACCESS_TOKEN && process.env.MONIME_SPACE_ID
+        ),
+        smtpConfigured: Boolean(
+          process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS
+        ),
         timestamp: Date.now(),
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }
@@ -24,6 +30,7 @@ http.route({
 
 /**
  * Verified Monime Webhook Receiver (docs.monime.io)
+ * Supports checkout_session.* and payment_code.* (Orange Money m17, Q Money m13) events.
  * Validates HMAC-SHA256 signature using MONIME_WEBHOOK_SECRET before updating any payment.
  */
 http.route({
@@ -69,14 +76,24 @@ http.route({
     }
 
     const eventId = String(payload.id ?? payload.eventId ?? "");
-    const eventType = String(payload.type ?? payload.event ?? "");
+    const eventType = String(payload.type ?? payload.event ?? "").toLowerCase();
     const data = (payload.data ?? payload.result ?? {}) as Record<string, unknown>;
     const metadata = (data.metadata ?? {}) as Record<string, unknown>;
     const transactionReference = String(
       metadata.transactionReference ?? data.reference ?? ""
     );
-    const amountMinor = Number(data.amount ?? 0);
-    const currencyCode = String(data.currency ?? "SLE").toUpperCase();
+
+    // Handle both Monime nested amount ({ currency: "SLE", value: 25000 }) and flat amount formats
+    const amountField = data.amount;
+    const amountMinor =
+      typeof amountField === "object" && amountField !== null
+        ? Number((amountField as Record<string, unknown>).value ?? 0)
+        : Number(amountField ?? 0);
+    const currencyCode = String(
+      (typeof amountField === "object" && amountField !== null
+        ? (amountField as Record<string, unknown>).currency
+        : data.currency) ?? "SLE"
+    ).toUpperCase();
 
     if (!transactionReference || !eventId) {
       return new Response(
@@ -85,7 +102,8 @@ http.route({
       );
     }
 
-    let outcome: "succeeded" | "failed" | "cancelled" | "pending" = "pending";
+    let outcome: "succeeded" | "failed" | "cancelled" | "expired" | "pending" =
+      "pending";
     if (
       eventType.includes("completed") ||
       eventType.includes("processed") ||
@@ -94,7 +112,9 @@ http.route({
       outcome = "succeeded";
     } else if (eventType.includes("failed")) {
       outcome = "failed";
-    } else if (eventType.includes("cancelled") || eventType.includes("expired")) {
+    } else if (eventType.includes("expired")) {
+      outcome = "expired";
+    } else if (eventType.includes("cancelled") || eventType.includes("canceled")) {
       outcome = "cancelled";
     }
 
@@ -127,7 +147,7 @@ http.route({
   }),
 });
 
-async function verifyHmacSha256(
+export async function verifyHmacSha256(
   payload: string,
   secret: string,
   receivedHex: string

@@ -1,5 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import {
   defaultPermissionsForRole,
   generateOpaqueToken,
@@ -144,7 +145,7 @@ export const inviteEmployee = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const { profile } = await requireRestaurantPermission(
+    const { profile, restaurant } = await requireRestaurantPermission(
       ctx,
       args.restaurantId,
       "canManageStaff"
@@ -158,6 +159,7 @@ export const inviteEmployee = mutation({
     const now = Date.now();
     const permissions =
       args.customPermissions ?? defaultPermissionsForRole(args.role);
+    const inviteToken = generateOpaqueToken("inv");
 
     const inviteId = await ctx.db.insert("employee_invitations", {
       restaurantId: args.restaurantId,
@@ -165,7 +167,7 @@ export const inviteEmployee = mutation({
       inviteeEmail: email,
       role: args.role,
       permissions,
-      inviteToken: generateOpaqueToken("inv"),
+      inviteToken,
       status: "pending",
       expiresAt: now + 7 * 24 * 60 * 60 * 1000,
       createdAt: now,
@@ -177,6 +179,15 @@ export const inviteEmployee = mutation({
       entityType: "employee_invitations",
       entityId: inviteId,
       metadata: { email, role: args.role },
+    });
+
+    await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+      dedupeKey: `staff_inv_${inviteId}`,
+      toEmail: email,
+      templateType: "staff_invitation",
+      subject: `You are invited to join ${restaurant.name} on ChopPay`,
+      textBody: `${profile.fullName} invited you as ${args.role} at ${restaurant.name}. Sign in to ChopPay with ${email} and use invite code ${inviteToken}.`,
+      htmlBody: `<h2>Staff Invitation</h2><p><strong>${profile.fullName}</strong> invited you to join <strong>${restaurant.name}</strong> as <strong>${args.role}</strong>.</p><p>Invite code: <code>${inviteToken}</code></p>`,
     });
 
     return await ctx.db.get(inviteId);

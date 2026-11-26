@@ -372,6 +372,8 @@ class ChopPayRepository {
     String? orderId,
     String? tableSessionId,
     int? requestedPartialAmountMinor,
+    String? paymentChannel, // orange_money | q_money | monime_checkout
+    String? customerPhoneNumber,
     required String paymentMethodLabel,
     String? idempotencyKey,
   }) async {
@@ -380,10 +382,50 @@ class ChopPayRepository {
       if (tableSessionId != null) 'tableSessionId': tableSessionId,
       if (requestedPartialAmountMinor != null)
         'requestedPartialAmountMinor': requestedPartialAmountMinor,
+      if (paymentChannel != null && paymentChannel.isNotEmpty)
+        'paymentChannel': paymentChannel,
+      if (customerPhoneNumber != null && customerPhoneNumber.isNotEmpty)
+        'customerPhoneNumber': customerPhoneNumber,
       'idempotencyKey': idempotencyKey ?? _uuid.v4(),
       'paymentMethodLabel': paymentMethodLabel,
     });
     return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> verifyMonimePaymentStatus(
+    String transactionReference,
+  ) async {
+    final res = await _convex.action('payments:verifyMonimePaymentStatus', {
+      'transactionReference': transactionReference,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> issueRefund({
+    required String paymentId,
+    required int refundAmountMinor,
+    required String reason,
+  }) async {
+    final res = await _convex.mutation('payments:issueRefund', {
+      'paymentId': paymentId,
+      'refundAmountMinor': refundAmountMinor,
+      'reason': reason,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> getRestaurantLedger(String restaurantId) async {
+    final res = await _convex.query('transactions:getRestaurantLedger', {
+      'restaurantId': restaurantId,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<String> ensureRestaurantQrToken(String restaurantId) async {
+    final res = await _convex.mutation('tables:ensureRestaurantQrToken', {
+      'restaurantId': restaurantId,
+    });
+    return (res as Map)['restaurantQrToken'].toString();
   }
 
   Future<Map<String, dynamic>> completeSimulatedPayment({

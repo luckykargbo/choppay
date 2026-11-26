@@ -128,12 +128,14 @@ export default defineSchema({
     verificationNotes: v.optional(v.string()),
     verifiedByProfileId: v.optional(v.id("profiles")),
     verifiedAt: v.optional(v.number()),
+    restaurantQrToken: v.optional(v.string()), // Restaurant-level QR token (lets dine-in customers pick a table)
     isDemoSeed: v.optional(v.boolean()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_owner", ["ownerProfileId"])
     .index("by_slug", ["slug"])
+    .index("by_qr_token", ["restaurantQrToken"])
     .index("by_city", ["city"])
     .index("by_verification_status", ["verificationStatus"])
     .index("by_city_and_status", ["city", "verificationStatus"])
@@ -480,12 +482,24 @@ export default defineSchema({
     orderId: v.optional(v.id("orders")),
     tableSessionId: v.optional(v.id("table_sessions")),
     provider: v.union(v.literal("monime"), v.literal("dev_simulator")),
+    paymentChannel: v.optional(
+      v.union(
+        v.literal("orange_money"),
+        v.literal("q_money"),
+        v.literal("monime_checkout"),
+        v.literal("dev_simulator")
+      )
+    ),
+    monimeProviderId: v.optional(v.string()), // "m17" (Orange Money), "m13" (QMoney)
+    customerPhoneNumber: v.optional(v.string()), // Validated Sierra Leone +232 mobile money number
     isSimulated: v.boolean(),
-    paymentMethodLabel: v.string(), // e.g. "Monime Checkout (Orange Money / AfriMoney / Bank)" or "Development Simulator"
+    paymentMethodLabel: v.string(),
     providerSessionId: v.optional(v.string()),
     providerCheckoutUrl: v.optional(v.string()),
     providerPaymentCode: v.optional(v.string()),
+    providerUssdCode: v.optional(v.string()),
     amountMinor: v.number(),
+    refundedAmountMinor: v.optional(v.number()),
     currencyCode: v.string(), // "SLE"
     status: v.union(
       v.literal("pending"),
@@ -493,8 +507,11 @@ export default defineSchema({
       v.literal("succeeded"),
       v.literal("failed"),
       v.literal("cancelled"),
-      v.literal("refunded")
+      v.literal("expired"),
+      v.literal("refunded"),
+      v.literal("partially_refunded")
     ),
+    expiresAt: v.optional(v.number()),
     failureReason: v.optional(v.string()),
     verifiedAt: v.optional(v.number()),
     createdAt: v.number(),
@@ -723,4 +740,114 @@ export default defineSchema({
     .index("by_entity", ["entityType", "entityId"])
     .index("by_actor", ["actorProfileId"])
     .index("by_created_at", ["createdAt"]),
+
+  // 35. Centralized Auditable Financial Transactions Ledger (Integer Minor Units)
+  transactions: defineTable({
+    transactionCode: v.string(), // Unique TXN-... identifier
+    paymentId: v.id("payments"),
+    paymentReference: v.string(),
+    restaurantId: v.id("restaurants"),
+    customerProfileId: v.optional(v.id("profiles")),
+    orderId: v.optional(v.id("orders")),
+    tableSessionId: v.optional(v.id("table_sessions")),
+    provider: v.string(), // "monime" | "dev_simulator"
+    paymentMethod: v.string(), // "orange_money" | "q_money" | "monime_checkout" | "dev_simulator"
+    currencyCode: v.string(), // "SLE"
+    originalAmountMinor: v.number(),
+    amountPaidMinor: v.number(),
+    outstandingAmountMinor: v.number(),
+    refundedAmountMinor: v.number(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("processing"),
+      v.literal("succeeded"),
+      v.literal("failed"),
+      v.literal("cancelled"),
+      v.literal("expired"),
+      v.literal("partially_paid"),
+      v.literal("refunded"),
+      v.literal("partially_refunded")
+    ),
+    providerReference: v.optional(v.string()),
+    webhookVerified: v.boolean(),
+    webhookEventId: v.optional(v.string()),
+    isSimulated: v.boolean(),
+    createdAt: v.number(),
+    completedAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_transaction_code", ["transactionCode"])
+    .index("by_payment", ["paymentId"])
+    .index("by_payment_reference", ["paymentReference"])
+    .index("by_restaurant", ["restaurantId"])
+    .index("by_customer", ["customerProfileId"])
+    .index("by_status", ["status"]),
+
+  // 36. Immutable Financial Adjustments (Refunds, Reconciliations — never silently mutate settled records)
+  transaction_adjustments: defineTable({
+    transactionId: v.id("transactions"),
+    paymentId: v.id("payments"),
+    restaurantId: v.id("restaurants"),
+    actorProfileId: v.id("profiles"),
+    adjustmentType: v.union(
+      v.literal("refund"),
+      v.literal("partial_refund"),
+      v.literal("reconciliation_note")
+    ),
+    amountMinor: v.number(),
+    currencyCode: v.string(),
+    reason: v.string(),
+    providerReference: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_transaction", ["transactionId"])
+    .index("by_restaurant", ["restaurantId"]),
+
+  // 37. Transactional SMTP Email Notification Outbox (Deduplicated with Retry Backoff)
+  email_outbox: defineTable({
+    dedupeKey: v.string(),
+    toEmail: v.string(),
+    templateType: v.union(
+      v.literal("registration"),
+      v.literal("email_verification"),
+      v.literal("password_recovery"),
+      v.literal("order_confirmation"),
+      v.literal("order_status_update"),
+      v.literal("payment_success"),
+      v.literal("payment_failed"),
+      v.literal("payment_receipt"),
+      v.literal("refund_notification"),
+      v.literal("restaurant_onboarding"),
+      v.literal("staff_invitation"),
+      v.literal("account_alert")
+    ),
+    subject: v.string(),
+    htmlBody: v.string(),
+    textBody: v.string(),
+    status: v.union(
+      v.literal("queued"),
+      v.literal("sent"),
+      v.literal("failed"),
+      v.literal("skipped_unconfigured")
+    ),
+    attempts: v.number(),
+    maxAttempts: v.number(),
+    nextRetryAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+    providerMessageId: v.optional(v.string()),
+    sentAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_dedupe_key", ["dedupeKey"])
+    .index("by_status", ["status"])
+    .index("by_recipient", ["toEmail"]),
+
+  // 38. Server-Side Rate Limiting Windows
+  rate_limits: defineTable({
+    bucketKey: v.string(),
+    windowStart: v.number(),
+    count: v.number(),
+    updatedAt: v.number(),
+  }).index("by_bucket_key", ["bucketKey"]),
 });

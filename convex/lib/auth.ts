@@ -186,3 +186,72 @@ export function slugify(input: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 }
+
+/**
+ * Validates and normalizes a Sierra Leone mobile money phone number to E.164 (+232XXXXXXXX).
+ * Accepts "076123456", "76123456", "23276123456", or "+23276123456".
+ */
+export function normalizeSierraLeonePhone(raw: string): string {
+  const digits = raw.replace(/[\s\-()]/g, "");
+  let normalized = digits;
+  if (normalized.startsWith("+232")) {
+    normalized = normalized.slice(4);
+  } else if (normalized.startsWith("232")) {
+    normalized = normalized.slice(3);
+  } else if (normalized.startsWith("0")) {
+    normalized = normalized.slice(1);
+  }
+
+  if (!/^\d{8}$/.test(normalized)) {
+    throw new ConvexError(
+      "VALIDATION_ERROR: Enter a valid 8-digit Sierra Leone mobile number (e.g., +232 76 123 456)."
+    );
+  }
+  return `+232${normalized}`;
+}
+
+/**
+ * Server-side rate limiter backed by the `rate_limits` Convex table.
+ */
+export async function enforceRateLimit(
+  ctx: MutationCtx,
+  bucketKey: string,
+  maxRequests: number,
+  windowMs: number
+) {
+  const now = Date.now();
+  const existing = await ctx.db
+    .query("rate_limits")
+    .withIndex("by_bucket_key", (q) => q.eq("bucketKey", bucketKey))
+    .unique();
+
+  if (!existing) {
+    await ctx.db.insert("rate_limits", {
+      bucketKey,
+      windowStart: now,
+      count: 1,
+      updatedAt: now,
+    });
+    return;
+  }
+
+  if (now - existing.windowStart > windowMs) {
+    await ctx.db.patch(existing._id, {
+      windowStart: now,
+      count: 1,
+      updatedAt: now,
+    });
+    return;
+  }
+
+  if (existing.count >= maxRequests) {
+    throw new ConvexError(
+      "RATE_LIMITED: Too many requests in a short period. Please wait a moment and try again."
+    );
+  }
+
+  await ctx.db.patch(existing._id, {
+    count: existing.count + 1,
+    updatedAt: now,
+  });
+}

@@ -12,6 +12,9 @@ import type * as admin from "../admin.js";
 import type * as aiAssistant from "../aiAssistant.js";
 import type * as auditTests from "../auditTests.js";
 import type * as cart from "../cart.js";
+import type * as crons from "../crons.js";
+import type * as emailOutbox from "../emailOutbox.js";
+import type * as emailSender from "../emailSender.js";
 import type * as http from "../http.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as orders from "../orders.js";
@@ -21,6 +24,7 @@ import type * as restaurants from "../restaurants.js";
 import type * as seed from "../seed.js";
 import type * as staff from "../staff.js";
 import type * as tables from "../tables.js";
+import type * as transactions from "../transactions.js";
 
 import type {
   ApiFromModules,
@@ -33,6 +37,9 @@ declare const fullApi: ApiFromModules<{
   aiAssistant: typeof aiAssistant;
   auditTests: typeof auditTests;
   cart: typeof cart;
+  crons: typeof crons;
+  emailOutbox: typeof emailOutbox;
+  emailSender: typeof emailSender;
   http: typeof http;
   "lib/auth": typeof lib_auth;
   orders: typeof orders;
@@ -42,6 +49,7 @@ declare const fullApi: ApiFromModules<{
   seed: typeof seed;
   staff: typeof staff;
   tables: typeof tables;
+  transactions: typeof transactions;
 }>;
 
 /**

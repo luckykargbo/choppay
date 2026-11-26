@@ -1,17 +1,31 @@
 import { ConvexError, v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import {
+  action,
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+} from "./_generated/server";
 import { internal } from "./_generated/api";
 import {
+  enforceRateLimit,
   generateReference,
+  normalizeSierraLeonePhone,
   requireProfile,
   requireRestaurantPermission,
   writeAuditLog,
 } from "./lib/auth";
 import { Id } from "./_generated/dataModel";
 
+const PAYMENT_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+
 /**
- * Returns the configured payment provider mode so the UI never displays
- * unsupported methods and always clearly labels development simulation mode.
+ * Returns the configured payment provider channels so the UI never displays
+ * unsupported methods and clearly distinguishes live Monime vs Development Simulator.
+ *
+ * Verified Monime Sierra Leone provider IDs (docs.monime.io):
+ * - Orange Money: m17 (Payment Codes API & Checkout Sessions)
+ * - Q Money:      m13 (Payment Codes API & Checkout Sessions)
  */
 export const getPaymentProviderConfig = query({
   args: {},
@@ -19,19 +33,42 @@ export const getPaymentProviderConfig = query({
     const hasMonime = Boolean(
       process.env.MONIME_ACCESS_TOKEN && process.env.MONIME_SPACE_ID
     );
+    const hasWebhookSecret = Boolean(process.env.MONIME_WEBHOOK_SECRET);
 
     if (hasMonime) {
       return {
         provider: "monime" as const,
         isSimulated: false,
-        displayName: "Monime (Orange Money, AfriMoney, QMoney & SL Banks)",
+        webhookSecretConfigured: hasWebhookSecret,
+        displayName: "Monime Sierra Leone (Orange Money, Q Money & Banks)",
         currencyCode: "SLE",
         currencyDisplay: "NLe",
         methods: [
           {
+            id: "orange_money",
+            channel: "orange_money",
+            monimeProviderId: "m17",
+            requiresPhoneNumber: true,
+            label: "Orange Money SL",
+            subtitle: "Direct Monime Payment Code (m17) — Enter your +232 Orange number",
+            isSimulated: false,
+          },
+          {
+            id: "q_money",
+            channel: "q_money",
+            monimeProviderId: "m13",
+            requiresPhoneNumber: true,
+            label: "Q Money SL",
+            subtitle: "Direct Monime Payment Code (m13) — Enter your +232 QCell number",
+            isSimulated: false,
+          },
+          {
             id: "monime_checkout",
+            channel: "monime_checkout",
+            monimeProviderId: null,
+            requiresPhoneNumber: false,
             label: "Monime Hosted Checkout",
-            subtitle: "Orange Money, AfriMoney, QMoney, SLCB, Rokel, GTBank",
+            subtitle: "Orange Money, Q Money, AfriMoney, SLCB, Rokel & GTBank",
             isSimulated: false,
           },
         ],
@@ -41,20 +78,36 @@ export const getPaymentProviderConfig = query({
     return {
       provider: "dev_simulator" as const,
       isSimulated: true,
+      webhookSecretConfigured: hasWebhookSecret,
       displayName: "Development Payment Simulator (No Real Money Transferred)",
       currencyCode: "SLE",
       currencyDisplay: "NLe",
       methods: [
         {
-          id: "dev_sim_orange_money",
-          label: "[SIMULATION] Orange Money SL",
-          subtitle: "Development test mode — clearly labelled simulated payment",
+          id: "orange_money",
+          channel: "orange_money",
+          monimeProviderId: "m17",
+          requiresPhoneNumber: true,
+          label: "[SIMULATION] Orange Money SL (m17)",
+          subtitle: "Dev test mode — validates +232 phone & simulates Monime m17 flow",
           isSimulated: true,
         },
         {
-          id: "dev_sim_afrimoney",
-          label: "[SIMULATION] AfriMoney SL",
-          subtitle: "Development test mode — clearly labelled simulated payment",
+          id: "q_money",
+          channel: "q_money",
+          monimeProviderId: "m13",
+          requiresPhoneNumber: true,
+          label: "[SIMULATION] Q Money SL (m13)",
+          subtitle: "Dev test mode — validates +232 phone & simulates Monime m13 flow",
+          isSimulated: true,
+        },
+        {
+          id: "monime_checkout",
+          channel: "monime_checkout",
+          monimeProviderId: null,
+          requiresPhoneNumber: false,
+          label: "[SIMULATION] Monime Hosted Checkout",
+          subtitle: "Dev test mode — clearly labelled simulated checkout",
           isSimulated: true,
         },
       ],
@@ -64,8 +117,10 @@ export const getPaymentProviderConfig = query({
 
 /**
  * Step 1-4 of Payment Lifecycle:
- * Authoritatively computes the payable amount on the backend, enforces idempotency,
- * prevents overpayment and concurrent duplicate payments, and creates a pending payment record.
+ * Enforces rate limit, validates Sierra Leone phone number for Orange Money / Q Money,
+ * authoritatively computes payable amount on the backend, enforces idempotency,
+ * prevents overpayment & concurrent duplicate payments, and inserts both `payments`
+ * and centralized `transactions` ledger entries atomically.
  */
 export const preparePayment = internalMutation({
   args: {
@@ -75,6 +130,15 @@ export const preparePayment = internalMutation({
     requestedPartialAmountMinor: v.optional(v.number()),
     idempotencyKey: v.string(),
     provider: v.union(v.literal("monime"), v.literal("dev_simulator")),
+    paymentChannel: v.optional(
+      v.union(
+        v.literal("orange_money"),
+        v.literal("q_money"),
+        v.literal("monime_checkout"),
+        v.literal("dev_simulator")
+      )
+    ),
+    customerPhoneNumber: v.optional(v.string()),
     paymentMethodLabel: v.string(),
   },
   handler: async (ctx, args) => {
@@ -89,8 +153,40 @@ export const preparePayment = internalMutation({
       return existingByKey;
     }
 
+    await enforceRateLimit(
+      ctx,
+      `pay_init:${args.customerProfileId}`,
+      12,
+      60 * 1000
+    );
+
+    const channel =
+      args.paymentChannel ??
+      (args.provider === "dev_simulator" ? "dev_simulator" : "monime_checkout");
+    const monimeProviderId =
+      channel === "orange_money"
+        ? "m17"
+        : channel === "q_money"
+        ? "m13"
+        : undefined;
+
+    let validatedPhone: string | undefined;
+    if (channel === "orange_money" || channel === "q_money") {
+      if (!args.customerPhoneNumber?.trim()) {
+        throw new ConvexError(
+          `VALIDATION_ERROR: Customer mobile number is required for ${
+            channel === "orange_money" ? "Orange Money" : "Q Money"
+          }.`
+        );
+      }
+      validatedPhone = normalizeSierraLeonePhone(args.customerPhoneNumber);
+    } else if (args.customerPhoneNumber?.trim()) {
+      validatedPhone = normalizeSierraLeonePhone(args.customerPhoneNumber);
+    }
+
     let restaurantId: Id<"restaurants">;
     let authoritativeAmountMinor: number;
+    let totalBillMinor: number;
     let currencyCode = "SLE";
 
     if (args.orderId) {
@@ -106,7 +202,6 @@ export const preparePayment = internalMutation({
         throw new ConvexError("INVALID_STATE: Cannot pay for a cancelled or rejected order.");
       }
 
-      // Check for active in-flight payment to prevent accidental double-charge
       const inFlight = await ctx.db
         .query("payments")
         .withIndex("by_order", (q) => q.eq("orderId", order._id))
@@ -120,6 +215,7 @@ export const preparePayment = internalMutation({
 
       restaurantId = order.restaurantId;
       authoritativeAmountMinor = order.totalAmountMinor;
+      totalBillMinor = order.totalAmountMinor;
       currencyCode = order.currencyCode;
     } else if (args.tableSessionId) {
       const session = await ctx.db.get(args.tableSessionId);
@@ -131,7 +227,6 @@ export const preparePayment = internalMutation({
         throw new ConvexError("ALREADY_PAID: This table bill has no outstanding balance.");
       }
 
-      // Concurrency check: sum of currently processing payments must not exceed outstanding balance
       const activeTablePayments = await ctx.db
         .query("payments")
         .withIndex("by_table_session", (q) =>
@@ -175,6 +270,7 @@ export const preparePayment = internalMutation({
       }
 
       restaurantId = session.restaurantId;
+      totalBillMinor = session.outstandingAmountMinor;
       currencyCode = session.currencyCode;
     } else {
       throw new ConvexError(
@@ -196,11 +292,39 @@ export const preparePayment = internalMutation({
       orderId: args.orderId,
       tableSessionId: args.tableSessionId,
       provider: args.provider,
+      paymentChannel: channel,
+      monimeProviderId,
+      customerPhoneNumber: validatedPhone,
       isSimulated: args.provider === "dev_simulator",
       paymentMethodLabel: args.paymentMethodLabel,
       amountMinor: authoritativeAmountMinor,
+      refundedAmountMinor: 0,
       currencyCode,
       status: "pending",
+      expiresAt: now + PAYMENT_TIMEOUT_MS,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Centralized Transaction Ledger Record
+    await ctx.db.insert("transactions", {
+      transactionCode: generateReference("TXN"),
+      paymentId,
+      paymentReference: transactionReference,
+      restaurantId,
+      customerProfileId: args.customerProfileId,
+      orderId: args.orderId,
+      tableSessionId: args.tableSessionId,
+      provider: args.provider,
+      paymentMethod: channel,
+      currencyCode,
+      originalAmountMinor: totalBillMinor,
+      amountPaidMinor: 0,
+      outstandingAmountMinor: totalBillMinor,
+      refundedAmountMinor: 0,
+      status: "pending",
+      webhookVerified: false,
+      isSimulated: args.provider === "dev_simulator",
       createdAt: now,
       updatedAt: now,
     });
@@ -221,25 +345,45 @@ export const attachProviderSession = internalMutation({
     paymentId: v.id("payments"),
     providerSessionId: v.optional(v.string()),
     providerCheckoutUrl: v.optional(v.string()),
+    providerPaymentCode: v.optional(v.string()),
+    providerUssdCode: v.optional(v.string()),
     status: v.union(v.literal("processing"), v.literal("failed")),
     failureReason: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const now = Date.now();
     await ctx.db.patch(args.paymentId, {
       providerSessionId: args.providerSessionId,
       providerCheckoutUrl: args.providerCheckoutUrl,
+      providerPaymentCode: args.providerPaymentCode,
+      providerUssdCode: args.providerUssdCode,
       status: args.status,
       failureReason: args.failureReason,
-      updatedAt: Date.now(),
+      updatedAt: now,
     });
+
+    const txn = await ctx.db
+      .query("transactions")
+      .withIndex("by_payment", (q) => q.eq("paymentId", args.paymentId))
+      .unique();
+    if (txn) {
+      await ctx.db.patch(txn._id, {
+        providerReference: args.providerSessionId ?? args.providerPaymentCode,
+        status: args.status,
+        updatedAt: now,
+      });
+    }
+
     return await ctx.db.get(args.paymentId);
   },
 });
 
 /**
  * Backend authoritative settlement mutation (ACID serializable transaction).
- * Called ONLY by verified webhook handler or clearly-labelled dev simulator action.
- * Validates reference, amount, currency, and prevents duplicate settlement / overpayment.
+ * Called ONLY by verified Monime webhook handler, verified Monime GET status poll,
+ * or clearly-labelled dev simulator action.
+ * Validates reference, amount, currency, prevents duplicate settlement / overpayment,
+ * updates `transactions` ledger, issues immutable receipt, and queues email notifications.
  */
 export const finalizeVerifiedPayment = internalMutation({
   args: {
@@ -251,6 +395,7 @@ export const finalizeVerifiedPayment = internalMutation({
       v.literal("succeeded"),
       v.literal("failed"),
       v.literal("cancelled"),
+      v.literal("expired"),
       v.literal("pending")
     ),
     failureReason: v.optional(v.string()),
@@ -284,20 +429,26 @@ export const finalizeVerifiedPayment = internalMutation({
       throw new ConvexError("PAYMENT_NOT_FOUND: Unknown transaction reference.");
     }
 
-    // Strict verification of amount and currency
-    if (payment.amountMinor !== args.expectedAmountMinor) {
-      throw new ConvexError(
-        `AMOUNT_MISMATCH: Expected ${payment.amountMinor}, got ${args.expectedAmountMinor}.`
-      );
-    }
-    if (payment.currencyCode !== args.expectedCurrencyCode) {
-      throw new ConvexError(
-        `CURRENCY_MISMATCH: Expected ${payment.currencyCode}, got ${args.expectedCurrencyCode}.`
-      );
+    // Strict verification of amount and currency (except expired/cancelled where provider may omit amount)
+    if (args.outcome === "succeeded") {
+      if (payment.amountMinor !== args.expectedAmountMinor) {
+        throw new ConvexError(
+          `AMOUNT_MISMATCH: Expected ${payment.amountMinor}, got ${args.expectedAmountMinor}.`
+        );
+      }
+      if (payment.currencyCode !== args.expectedCurrencyCode) {
+        throw new ConvexError(
+          `CURRENCY_MISMATCH: Expected ${payment.currencyCode}, got ${args.expectedCurrencyCode}.`
+        );
+      }
     }
 
     // Idempotent guard if already settled
-    if (payment.status === "succeeded") {
+    if (
+      payment.status === "succeeded" ||
+      payment.status === "refunded" ||
+      payment.status === "partially_refunded"
+    ) {
       return { deduplicated: true, paymentId: payment._id };
     }
 
@@ -313,33 +464,64 @@ export const finalizeVerifiedPayment = internalMutation({
       receivedAt: now,
     });
 
+    const txn = await ctx.db
+      .query("transactions")
+      .withIndex("by_payment", (q) => q.eq("paymentId", payment._id))
+      .unique();
+
     if (args.outcome === "pending") {
       await ctx.db.patch(payment._id, { status: "processing", updatedAt: now });
+      if (txn) {
+        await ctx.db.patch(txn._id, { status: "processing", updatedAt: now });
+      }
       await ctx.db.patch(eventId, { processed: true });
       return { deduplicated: false, paymentId: payment._id, status: "processing" };
     }
 
-    if (args.outcome === "failed" || args.outcome === "cancelled") {
+    const customer = await ctx.db.get(payment.customerProfileId);
+    const restaurant = await ctx.db.get(payment.restaurantId);
+
+    if (
+      args.outcome === "failed" ||
+      args.outcome === "cancelled" ||
+      args.outcome === "expired"
+    ) {
       await ctx.db.patch(payment._id, {
         status: args.outcome,
         failureReason: args.failureReason,
         updatedAt: now,
       });
+      if (txn) {
+        await ctx.db.patch(txn._id, {
+          status: args.outcome,
+          webhookVerified: args.signatureVerified,
+          webhookEventId: args.providerEventId,
+          updatedAt: now,
+        });
+      }
       if (payment.orderId) {
         await ctx.db.patch(payment.orderId, {
-          paymentStatus: "failed",
+          paymentStatus: args.outcome === "failed" ? "failed" : "unpaid",
           updatedAt: now,
+        });
+      }
+      if (args.outcome === "failed" && customer?.email) {
+        await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+          dedupeKey: `pay_fail_${payment.transactionReference}`,
+          toEmail: customer.email,
+          templateType: "payment_failed",
+          subject: `ChopPay Payment Failed — ${payment.transactionReference}`,
+          textBody: `Your payment of NLe ${(payment.amountMinor / 100).toFixed(2)} at ${restaurant?.name ?? "ChopPay"} did not complete (${args.failureReason ?? "Provider declined"}). You may retry inside ChopPay.`,
+          htmlBody: `<p>Your payment of <strong>NLe ${(payment.amountMinor / 100).toFixed(2)}</strong> at <strong>${restaurant?.name ?? "ChopPay"}</strong> did not complete (${args.failureReason ?? "Provider declined"}).</p>`,
         });
       }
       await ctx.db.patch(eventId, { processed: true });
       return { deduplicated: false, paymentId: payment._id, status: args.outcome };
     }
 
-    // === SUCCEEDED: Atomically settle order or table session and issue immutable receipt ===
-    const restaurant = await ctx.db.get(payment.restaurantId);
-    const customer = await ctx.db.get(payment.customerProfileId);
-
+    // === SUCCEEDED: Atomically settle order or table session, ledger & receipt ===
     let itemsSummary: Array<Record<string, unknown>> = [];
+    let remainingBalanceMinor = 0;
 
     if (payment.orderId) {
       const order = await ctx.db.get(payment.orderId);
@@ -356,7 +538,7 @@ export const finalizeVerifiedPayment = internalMutation({
           changedByProfileId: payment.customerProfileId,
           note: payment.isSimulated
             ? "Payment verified (Development Simulator)"
-            : "Payment verified via Monime",
+            : `Payment verified via Monime (${payment.paymentChannel ?? "checkout"})`,
           createdAt: now,
         });
         const orderItems = await ctx.db
@@ -382,6 +564,7 @@ export const finalizeVerifiedPayment = internalMutation({
 
       const newPaid = session.paidAmountMinor + payment.amountMinor;
       const newOutstanding = Math.max(0, session.totalAmountMinor - newPaid);
+      remainingBalanceMinor = newOutstanding;
       const nextStatus = newOutstanding === 0 ? "paid" : "partially_paid";
 
       await ctx.db.patch(session._id, {
@@ -408,6 +591,18 @@ export const finalizeVerifiedPayment = internalMutation({
       verifiedAt: now,
       updatedAt: now,
     });
+
+    if (txn) {
+      await ctx.db.patch(txn._id, {
+        amountPaidMinor: payment.amountMinor,
+        outstandingAmountMinor: remainingBalanceMinor,
+        status: remainingBalanceMinor > 0 ? "partially_paid" : "succeeded",
+        webhookVerified: args.signatureVerified,
+        webhookEventId: args.providerEventId,
+        completedAt: now,
+        updatedAt: now,
+      });
+    }
 
     const receiptNumber = generateReference("RCP");
     const receiptId = await ctx.db.insert("receipts", {
@@ -440,6 +635,17 @@ export const finalizeVerifiedPayment = internalMutation({
       createdAt: now,
     });
 
+    if (customer?.email) {
+      await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+        dedupeKey: `receipt_${receiptNumber}`,
+        toEmail: customer.email,
+        templateType: "payment_receipt",
+        subject: `${payment.isSimulated ? "[SIMULATION] " : ""}ChopPay Digital Receipt ${receiptNumber}`,
+        textBody: `Thank you for using ChopPay Sierra Leone. Receipt ${receiptNumber} for NLe ${(payment.amountMinor / 100).toFixed(2)} at ${restaurant?.name ?? "ChopPay"} has been verified (Ref: ${payment.transactionReference}).`,
+        htmlBody: `<h2>ChopPay Digital Receipt</h2><p><strong>Receipt:</strong> ${receiptNumber}</p><p><strong>Restaurant:</strong> ${restaurant?.name ?? "ChopPay"}</p><p><strong>Amount Paid:</strong> NLe ${(payment.amountMinor / 100).toFixed(2)}</p><p><strong>Reference:</strong> ${payment.transactionReference}</p>${payment.isSimulated ? "<p><em>Development Simulation — No real money transferred.</em></p>" : ""}`,
+      });
+    }
+
     await writeAuditLog(ctx, {
       actorProfileId: payment.customerProfileId,
       action: "payment.verified_succeeded",
@@ -449,6 +655,7 @@ export const finalizeVerifiedPayment = internalMutation({
         transactionReference: payment.transactionReference,
         receiptNumber,
         amountMinor: payment.amountMinor,
+        paymentChannel: payment.paymentChannel,
         isSimulated: payment.isSimulated,
       },
     });
@@ -465,6 +672,53 @@ export const finalizeVerifiedPayment = internalMutation({
   },
 });
 
+/**
+ * Scheduled job (convex/crons.ts): expires stale pending/processing payments past 30-min timeout.
+ */
+export const expireStalePayments = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const candidates = [
+      ...(await ctx.db
+        .query("payments")
+        .withIndex("by_status", (q) => q.eq("status", "pending"))
+        .take(50)),
+      ...(await ctx.db
+        .query("payments")
+        .withIndex("by_status", (q) => q.eq("status", "processing"))
+        .take(50)),
+    ];
+
+    let expiredCount = 0;
+    for (const p of candidates) {
+      const deadline = p.expiresAt ?? p.createdAt + PAYMENT_TIMEOUT_MS;
+      if (deadline <= now) {
+        await ctx.db.patch(p._id, {
+          status: "expired",
+          failureReason: "Payment window expired after 30 minutes",
+          updatedAt: now,
+        });
+        const txn = await ctx.db
+          .query("transactions")
+          .withIndex("by_payment", (q) => q.eq("paymentId", p._id))
+          .unique();
+        if (txn) {
+          await ctx.db.patch(txn._id, { status: "expired", updatedAt: now });
+        }
+        if (p.orderId) {
+          const ord = await ctx.db.get(p.orderId);
+          if (ord && ord.paymentStatus === "pending") {
+            await ctx.db.patch(ord._id, { paymentStatus: "unpaid", updatedAt: now });
+          }
+        }
+        expiredCount++;
+      }
+    }
+    return { expiredCount };
+  },
+});
+
 export const getProfileBySubjectInternal = internalQuery({
   args: { authSubject: v.string() },
   handler: async (ctx, args) => {
@@ -475,9 +729,23 @@ export const getProfileBySubjectInternal = internalQuery({
   },
 });
 
+export const getPaymentByReferenceInternal = internalQuery({
+  args: { transactionReference: v.string() },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("payments")
+      .withIndex("by_reference", (q) =>
+        q.eq("transactionReference", args.transactionReference)
+      )
+      .unique();
+  },
+});
+
 /**
- * Initiates a payment via Monime Checkout Sessions API (https://api.monime.io/v1/checkout-sessions)
- * when configured, or creates a clearly-labelled Development Payment Simulator session.
+ * Initiates a payment via:
+ * 1. Monime Payment Codes API (`/v1/payment-codes`) for Orange Money (`m17`) or Q Money (`m13`)
+ * 2. Monime Checkout Sessions API (`/v1/checkout-sessions`) for hosted multi-channel checkout
+ * 3. Clearly-labelled Development Payment Simulator when Monime env vars are not configured.
  */
 export const initiatePayment = action({
   args: {
@@ -485,6 +753,15 @@ export const initiatePayment = action({
     tableSessionId: v.optional(v.id("table_sessions")),
     requestedPartialAmountMinor: v.optional(v.number()),
     idempotencyKey: v.string(),
+    paymentChannel: v.optional(
+      v.union(
+        v.literal("orange_money"),
+        v.literal("q_money"),
+        v.literal("monime_checkout"),
+        v.literal("dev_simulator")
+      )
+    ),
+    customerPhoneNumber: v.optional(v.string()),
     paymentMethodLabel: v.string(),
     successReturnUrl: v.optional(v.string()),
     cancelReturnUrl: v.optional(v.string()),
@@ -505,6 +782,7 @@ export const initiatePayment = action({
     const monimeToken = process.env.MONIME_ACCESS_TOKEN;
     const monimeSpaceId = process.env.MONIME_SPACE_ID;
     const useMonime = Boolean(monimeToken && monimeSpaceId);
+    const channel = args.paymentChannel ?? "monime_checkout";
 
     const payment = await ctx.runMutation(internal.payments.preparePayment, {
       customerProfileId: profile._id,
@@ -513,30 +791,116 @@ export const initiatePayment = action({
       requestedPartialAmountMinor: args.requestedPartialAmountMinor,
       idempotencyKey: args.idempotencyKey,
       provider: useMonime ? "monime" : "dev_simulator",
+      paymentChannel: channel,
+      customerPhoneNumber: args.customerPhoneNumber,
       paymentMethodLabel: useMonime
+        ? args.paymentMethodLabel
+        : args.paymentMethodLabel.startsWith("[SIMULATION]")
         ? args.paymentMethodLabel
         : `[SIMULATION] ${args.paymentMethodLabel}`,
     });
 
     if (!useMonime) {
-      // Development simulator mode: clearly marked as simulated; awaits explicit test outcome trigger
+      const simCode =
+        channel === "orange_money" || channel === "q_money"
+          ? `SIM-${payment.transactionReference.slice(-6)}`
+          : undefined;
       const updated = await ctx.runMutation(
         internal.payments.attachProviderSession,
         {
           paymentId: payment._id,
           providerSessionId: `sim_${payment.transactionReference}`,
+          providerPaymentCode: simCode,
           status: "processing",
         }
       );
       return {
         payment: updated,
         mode: "dev_simulator",
+        paymentCode: simCode,
         notice:
-          "DEVELOPMENT PAYMENT SIMULATOR: Monime credentials are not configured. No real money is transferred.",
+          "DEVELOPMENT PAYMENT SIMULATOR: Monime live credentials are not configured. No real money is transferred.",
       };
     }
 
-    // Verified Monime Checkout Session API call (docs.monime.io)
+    // === LIVE MONIME INTEGRATION (docs.monime.io) ===
+    // Route A: Orange Money (m17) or Q Money (m13) via Monime Payment Codes API
+    if (channel === "orange_money" || channel === "q_money") {
+      const providerId = channel === "orange_money" ? "m17" : "m13";
+      const response = await fetch("https://api.monime.io/v1/payment-codes", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${monimeToken}`,
+          "Monime-Space-Id": monimeSpaceId!,
+          "Idempotency-Key": args.idempotencyKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: `ChopPay ${payment.transactionReference}`,
+          mode: "one_time",
+          amount: {
+            currency: payment.currencyCode,
+            value: payment.amountMinor,
+          },
+          duration: "30m",
+          authorizedProviders: [providerId],
+          ...(payment.customerPhoneNumber
+            ? { authorizedPhoneNumber: payment.customerPhoneNumber }
+            : {}),
+          reference: payment.transactionReference,
+          metadata: {
+            transactionReference: payment.transactionReference,
+            paymentChannel: channel,
+            orderId: args.orderId ?? "",
+            tableSessionId: args.tableSessionId ?? "",
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text();
+        await ctx.runMutation(internal.payments.attachProviderSession, {
+          paymentId: payment._id,
+          status: "failed",
+          failureReason: `Monime Payment Code error (${response.status}): ${errBody.slice(0, 200)}`,
+        });
+        throw new ConvexError(
+          `PAYMENT_PROVIDER_ERROR: Could not create Monime ${channel} payment code (${response.status}).`
+        );
+      }
+
+      const body = (await response.json()) as {
+        result?: { id?: string; ussdCode?: string; code?: string };
+        id?: string;
+        ussdCode?: string;
+        code?: string;
+      };
+      const providerSessionId = body.result?.id ?? body.id;
+      const ussdCode = body.result?.ussdCode ?? body.ussdCode;
+      const paymentCode = body.result?.code ?? body.code ?? providerSessionId;
+
+      const updated = await ctx.runMutation(
+        internal.payments.attachProviderSession,
+        {
+          paymentId: payment._id,
+          providerSessionId,
+          providerPaymentCode: paymentCode,
+          providerUssdCode: ussdCode,
+          status: "processing",
+        }
+      );
+
+      return {
+        payment: updated,
+        mode: "monime",
+        channel,
+        monimeProviderId: providerId,
+        paymentCode,
+        ussdCode,
+      };
+    }
+
+    // Route B: Monime Hosted Checkout Sessions API (/v1/checkout-sessions)
     const response = await fetch("https://api.monime.io/v1/checkout-sessions", {
       method: "POST",
       headers: {
@@ -560,7 +924,10 @@ export const initiatePayment = action({
             type: "custom",
             name: `ChopPay ${payment.transactionReference}`,
             quantity: 1,
-            amount: payment.amountMinor,
+            price: {
+              currency: payment.currencyCode,
+              value: payment.amountMinor,
+            },
           },
         ],
       }),
@@ -571,7 +938,7 @@ export const initiatePayment = action({
       await ctx.runMutation(internal.payments.attachProviderSession, {
         paymentId: payment._id,
         status: "failed",
-        failureReason: `Monime API error (${response.status}): ${errBody.slice(0, 200)}`,
+        failureReason: `Monime Checkout error (${response.status}): ${errBody.slice(0, 200)}`,
       });
       throw new ConvexError(
         `PAYMENT_PROVIDER_ERROR: Could not initiate Monime checkout (${response.status}).`
@@ -599,8 +966,234 @@ export const initiatePayment = action({
     return {
       payment: updated,
       mode: "monime",
+      channel: "monime_checkout",
       checkoutUrl: providerCheckoutUrl,
     };
+  },
+});
+
+/**
+ * Trusted server-side Monime status verification (GET /v1/payment-codes/{id} or /v1/checkout-sessions/{id}).
+ * Never trusts client-reported payment success when a customer returns to the app.
+ */
+export const verifyMonimePaymentStatus = action({
+  args: { transactionReference: v.string() },
+  handler: async (ctx, args): Promise<Record<string, unknown>> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) {
+      throw new ConvexError("UNAUTHENTICATED: Please sign in with Google.");
+    }
+
+    const payment = await ctx.runQuery(
+      internal.payments.getPaymentByReferenceInternal,
+      { transactionReference: args.transactionReference }
+    );
+    if (!payment) {
+      throw new ConvexError("NOT_FOUND: Transaction reference not found.");
+    }
+    if (payment.isSimulated || payment.provider !== "monime") {
+      return {
+        status: payment.status,
+        isSimulated: true,
+        message: "Simulated payments are verified only via development simulator controls.",
+      };
+    }
+
+    const monimeToken = process.env.MONIME_ACCESS_TOKEN;
+    const monimeSpaceId = process.env.MONIME_SPACE_ID;
+    if (!monimeToken || !monimeSpaceId || !payment.providerSessionId) {
+      throw new ConvexError(
+        "PROVIDER_UNCONFIGURED: Live Monime credentials or session ID missing."
+      );
+    }
+
+    const isPaymentCode =
+      payment.paymentChannel === "orange_money" ||
+      payment.paymentChannel === "q_money";
+    const endpoint = isPaymentCode
+      ? `https://api.monime.io/v1/payment-codes/${encodeURIComponent(payment.providerSessionId)}`
+      : `https://api.monime.io/v1/checkout-sessions/${encodeURIComponent(payment.providerSessionId)}`;
+
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${monimeToken}`,
+        "Monime-Space-Id": monimeSpaceId,
+      },
+    });
+    if (!response.ok) {
+      throw new ConvexError(
+        `VERIFICATION_FAILED: Monime returned HTTP ${response.status}.`
+      );
+    }
+
+    const rawText = await response.text();
+    const json = JSON.parse(rawText) as {
+      result?: Record<string, unknown>;
+      status?: string;
+    };
+    const obj = json.result ?? json;
+    const rawStatus = String(obj.status ?? "").toLowerCase();
+
+    let outcome: "succeeded" | "failed" | "cancelled" | "expired" | "pending" = "pending";
+    if (
+      rawStatus === "completed" ||
+      rawStatus === "processed" ||
+      rawStatus === "paid" ||
+      rawStatus === "succeeded"
+    ) {
+      outcome = "succeeded";
+    } else if (rawStatus === "failed") {
+      outcome = "failed";
+    } else if (rawStatus === "cancelled" || rawStatus === "canceled") {
+      outcome = "cancelled";
+    } else if (rawStatus === "expired") {
+      outcome = "expired";
+    }
+
+    if (outcome !== "pending") {
+      const settlement = await ctx.runMutation(
+        internal.payments.finalizeVerifiedPayment,
+        {
+          transactionReference: payment.transactionReference,
+          providerEventId: `poll_${payment.providerSessionId}_${outcome}`,
+          expectedAmountMinor: payment.amountMinor,
+          expectedCurrencyCode: payment.currencyCode,
+          outcome,
+          signatureVerified: true,
+          rawPayloadJson: rawText,
+        }
+      );
+      return { status: outcome, settlement };
+    }
+
+    return { status: "processing", providerStatus: rawStatus };
+  },
+});
+
+/**
+ * Authorized Refund Processing (Restaurant Owner with `canViewFinancials` or Admin ONLY).
+ * Enforces immutability by recording a `refunds` row AND a `transaction_adjustments` ledger record.
+ */
+export const issueRefund = mutation({
+  args: {
+    paymentId: v.id("payments"),
+    refundAmountMinor: v.number(),
+    reason: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const payment = await ctx.db.get(args.paymentId);
+    if (!payment) throw new ConvexError("NOT_FOUND: Payment not found.");
+
+    const { profile } = await requireRestaurantPermission(
+      ctx,
+      payment.restaurantId,
+      "canViewFinancials"
+    );
+
+    if (
+      payment.status !== "succeeded" &&
+      payment.status !== "partially_refunded"
+    ) {
+      throw new ConvexError(
+        "INVALID_STATE: Only verified succeeded payments can be refunded."
+      );
+    }
+    if (!Number.isInteger(args.refundAmountMinor) || args.refundAmountMinor <= 0) {
+      throw new ConvexError("VALIDATION_ERROR: Refund amount must be a positive integer.");
+    }
+    if (args.reason.trim().length < 4) {
+      throw new ConvexError("VALIDATION_ERROR: Refund reason is required.");
+    }
+
+    const alreadyRefunded = payment.refundedAmountMinor ?? 0;
+    const maxRefundable = payment.amountMinor - alreadyRefunded;
+    if (args.refundAmountMinor > maxRefundable) {
+      throw new ConvexError(
+        `OVER_REFUND_PREVENTED: Maximum refundable amount is NLe ${(
+          maxRefundable / 100
+        ).toFixed(2)}.`
+      );
+    }
+
+    const now = Date.now();
+    const newRefundedTotal = alreadyRefunded + args.refundAmountMinor;
+    const isFullRefund = newRefundedTotal === payment.amountMinor;
+    const nextStatus = isFullRefund ? "refunded" : "partially_refunded";
+
+    const refundId = await ctx.db.insert("refunds", {
+      paymentId: payment._id,
+      orderId: payment.orderId,
+      requestedByProfileId: profile._id,
+      amountMinor: args.refundAmountMinor,
+      currencyCode: payment.currencyCode,
+      reason: args.reason.trim(),
+      status: payment.isSimulated ? "succeeded" : "pending",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await ctx.db.patch(payment._id, {
+      refundedAmountMinor: newRefundedTotal,
+      status: nextStatus,
+      updatedAt: now,
+    });
+
+    if (payment.orderId && isFullRefund) {
+      await ctx.db.patch(payment.orderId, {
+        paymentStatus: "refunded",
+        updatedAt: now,
+      });
+    }
+
+    const txn = await ctx.db
+      .query("transactions")
+      .withIndex("by_payment", (q) => q.eq("paymentId", payment._id))
+      .unique();
+    if (txn) {
+      await ctx.db.patch(txn._id, {
+        refundedAmountMinor: newRefundedTotal,
+        status: nextStatus,
+        updatedAt: now,
+      });
+      await ctx.db.insert("transaction_adjustments", {
+        transactionId: txn._id,
+        paymentId: payment._id,
+        restaurantId: payment.restaurantId,
+        actorProfileId: profile._id,
+        adjustmentType: isFullRefund ? "refund" : "partial_refund",
+        amountMinor: args.refundAmountMinor,
+        currencyCode: payment.currencyCode,
+        reason: args.reason.trim(),
+        createdAt: now,
+      });
+    }
+
+    const customer = await ctx.db.get(payment.customerProfileId);
+    if (customer?.email) {
+      await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+        dedupeKey: `refund_${refundId}`,
+        toEmail: customer.email,
+        templateType: "refund_notification",
+        subject: `ChopPay Refund Recorded — ${payment.transactionReference}`,
+        textBody: `A refund of NLe ${(args.refundAmountMinor / 100).toFixed(2)} for reference ${payment.transactionReference} has been recorded (${args.reason.trim()}).`,
+        htmlBody: `<p>A refund of <strong>NLe ${(args.refundAmountMinor / 100).toFixed(2)}</strong> for reference <strong>${payment.transactionReference}</strong> has been recorded.</p><p>Reason: ${args.reason.trim()}</p>`,
+      });
+    }
+
+    await writeAuditLog(ctx, {
+      actorProfileId: profile._id,
+      action: isFullRefund ? "payment.refunded" : "payment.partially_refunded",
+      entityType: "payments",
+      entityId: payment._id,
+      metadata: {
+        refundId,
+        refundAmountMinor: args.refundAmountMinor,
+        reason: args.reason.trim(),
+      },
+    });
+
+    return { refundId, status: nextStatus, refundedTotalMinor: newRefundedTotal };
   },
 });
 
@@ -615,6 +1208,7 @@ export const completeSimulatedPayment = mutation({
       v.literal("succeeded"),
       v.literal("failed"),
       v.literal("cancelled"),
+      v.literal("expired"),
       v.literal("pending")
     ),
   },
@@ -644,9 +1238,11 @@ export const completeSimulatedPayment = mutation({
       outcome: args.simulatedOutcome,
       failureReason:
         args.simulatedOutcome === "failed"
-          ? "Simulated insufficient balance / network timeout"
+          ? "Simulated insufficient balance / provider declined"
           : args.simulatedOutcome === "cancelled"
           ? "Simulated customer cancellation"
+          : args.simulatedOutcome === "expired"
+          ? "Simulated 30-minute payment code expiration"
           : undefined,
       signatureVerified: true,
       rawPayloadJson: JSON.stringify({
@@ -680,7 +1276,6 @@ export const listCustomerPaymentsAndReceipts = query({
 export const listRestaurantTransactions = query({
   args: { restaurantId: v.id("restaurants") },
   handler: async (ctx, args) => {
-    // Strictly enforce financial permission!
     await requireRestaurantPermission(ctx, args.restaurantId, "canViewFinancials");
     const payments = await ctx.db
       .query("payments")

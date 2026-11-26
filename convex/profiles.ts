@@ -1,7 +1,9 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import {
   defaultPermissionsForRole,
+  generateOpaqueToken,
   requireIdentity,
   requireProfile,
   slugify,
@@ -75,6 +77,15 @@ export const syncGoogleProfile = mutation({
       entityType: "profiles",
       entityId: profileId,
       metadata: { email },
+    });
+
+    await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+      dedupeKey: `welcome_${profileId}`,
+      toEmail: email,
+      templateType: "registration",
+      subject: "Welcome to ChopPay Sierra Leone!",
+      textBody: `Hello ${args.fullName ?? identity.name ?? "there"}, welcome to ChopPay — Order Food. Pay Easily. Enjoy More.`,
+      htmlBody: `<h2>Welcome to ChopPay Sierra Leone!</h2><p>Your Google account (${email}) is now registered with ChopPay.</p>`,
     });
 
     return await ctx.db.get(profileId);
@@ -241,6 +252,7 @@ export const completeRestaurantOnboarding = mutation({
       averageRating: 0,
       reviewCount: 0,
       verificationStatus: "pending",
+      restaurantQrToken: generateOpaqueToken("choppay_rest"),
       createdAt: now,
       updatedAt: now,
     });
@@ -286,6 +298,15 @@ export const completeRestaurantOnboarding = mutation({
       entityType: "restaurants",
       entityId: restaurantId,
       metadata: { accountKind: args.accountKind, businessId },
+    });
+
+    await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+      dedupeKey: `rest_onboard_${restaurantId}`,
+      toEmail: profile.email,
+      templateType: "restaurant_onboarding",
+      subject: `ChopPay Restaurant Application Received — ${args.restaurantName.trim()}`,
+      textBody: `We have received your restaurant onboarding submission for ${args.restaurantName.trim()}. An authorized ChopPay Administrator will review and verify your account shortly.`,
+      htmlBody: `<h2>Restaurant Application Received</h2><p><strong>${args.restaurantName.trim()}</strong> is now pending administrator verification on ChopPay Sierra Leone.</p>`,
     });
 
     return {

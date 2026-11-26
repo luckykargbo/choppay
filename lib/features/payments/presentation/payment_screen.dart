@@ -8,10 +8,13 @@ import '../../../core/widgets/choppay_buttons.dart';
 import '../../../core/widgets/choppay_states.dart';
 import '../../../data/repositories/choppay_repository.dart';
 
-/// Screens 5.12, 5.13 & 5.14 — Payment Selection, Processing & Verification
-/// Integrates with Monime (docs.monime.io) when configured on Convex backend,
-/// and clearly labels Development Payment Simulator mode when Monime credentials
-/// are not yet configured. NEVER pretends a simulated payment is a real transfer.
+/// Complete Payment Selection, Initiation, Verification & Receipt Screen
+/// Supports:
+/// - Orange Money SL (Monime m17 Payment Code with +232 phone validation)
+/// - Q Money SL (Monime m13 Payment Code with +232 phone validation)
+/// - Monime Hosted Checkout (Orange Money, Q Money, AfriMoney & SL Banks)
+/// - Clearly-labelled Development Payment Simulator when live Monime env vars are unset
+/// NEVER assumes payment succeeded upon app return — always verifies on backend.
 class PaymentScreen extends ConsumerStatefulWidget {
   const PaymentScreen({
     super.key,
@@ -28,22 +31,59 @@ class PaymentScreen extends ConsumerStatefulWidget {
   final String title;
   final int amountMinor;
 
+  /// Validates Sierra Leone 8-digit subscriber number (with optional 0 / 232 / +232 prefix).
+  static String? validateSierraLeonePhone(String raw) {
+    final digits = raw.replaceAll(RegExp(r'[\s\-()]'), '');
+    String core = digits;
+    if (core.startsWith('+232')) {
+      core = core.substring(4);
+    } else if (core.startsWith('232')) {
+      core = core.substring(3);
+    } else if (core.startsWith('0')) {
+      core = core.substring(1);
+    }
+    if (!RegExp(r'^\d{8}$').hasMatch(core)) {
+      return 'Enter a valid Sierra Leone mobile number (e.g. +232 76 123 456)';
+    }
+    return null;
+  }
+
   @override
   ConsumerState<PaymentScreen> createState() => _PaymentScreenState();
 }
 
 class _PaymentScreenState extends ConsumerState<PaymentScreen> {
-  String _selectedMethod = '';
+  final _phoneCtrl = TextEditingController();
+  String _selectedChannel = '';
+  String _selectedLabel = '';
+  bool _requiresPhone = false;
+
   bool _initiating = false;
   bool _verifying = false;
   String? _transactionRef;
   String? _checkoutUrl;
+  String? _paymentCode;
+  String? _ussdCode;
   bool _isSimulated = true;
-  String _status = 'select'; // select | processing | succeeded | failed | cancelled
+  String _status = 'select'; // select | processing | succeeded | failed | cancelled | expired
   String? _receiptNumber;
   String? _errorMsg;
 
-  Future<void> _initiatePayment(String methodLabel) async {
+  @override
+  void dispose() {
+    _phoneCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initiatePayment() async {
+    if (_requiresPhone) {
+      final phoneErr = PaymentScreen.validateSierraLeonePhone(_phoneCtrl.text);
+      if (phoneErr != null) {
+        setState(() => _errorMsg = phoneErr);
+        return;
+      }
+    }
+
     setState(() {
       _initiating = true;
       _errorMsg = null;
@@ -54,12 +94,16 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
         orderId: widget.orderId,
         tableSessionId: widget.tableSessionId,
         requestedPartialAmountMinor: widget.partialAmountMinor,
-        paymentMethodLabel: methodLabel,
+        paymentChannel: _selectedChannel.isNotEmpty ? _selectedChannel : null,
+        customerPhoneNumber: _requiresPhone ? _phoneCtrl.text.trim() : null,
+        paymentMethodLabel: _selectedLabel,
       );
       final payment = Map<String, dynamic>.from(res['payment'] as Map);
       setState(() {
         _transactionRef = payment['transactionReference']?.toString();
         _checkoutUrl = res['checkoutUrl']?.toString();
+        _paymentCode = res['paymentCode']?.toString();
+        _ussdCode = res['ussdCode']?.toString();
         _isSimulated = res['mode'] != 'monime';
         _status = 'processing';
         _initiating = false;
@@ -74,6 +118,34 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
     } catch (e) {
       setState(() {
         _initiating = false;
+        _errorMsg = e.toString();
+      });
+    }
+  }
+
+  /// Queries backend Monime GET verification endpoint — never trusts client return!
+  Future<void> _verifyLiveMonimeStatus() async {
+    if (_transactionRef == null) return;
+    setState(() {
+      _verifying = true;
+      _errorMsg = null;
+    });
+    try {
+      final res = await ref
+          .read(chopPayRepositoryProvider)
+          .verifyMonimePaymentStatus(_transactionRef!);
+      final status = (res['status'] ?? 'processing').toString();
+      final settlement = res['settlement'] is Map
+          ? Map<String, dynamic>.from(res['settlement'] as Map)
+          : null;
+      setState(() {
+        _verifying = false;
+        _status = status;
+        _receiptNumber = settlement?['receiptNumber']?.toString();
+      });
+    } catch (e) {
+      setState(() {
+        _verifying = false;
         _errorMsg = e.toString();
       });
     }
@@ -113,8 +185,11 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
       body: FutureBuilder<Map<String, dynamic>>(
         future: repo.getPaymentProviderConfig(),
         builder: (ctx, snap) {
-          if (snap.connectionState == ConnectionState.waiting && _status == 'select') {
-            return const ChopPayLoadingView(message: 'Loading available payment methods...');
+          if (snap.connectionState == ConnectionState.waiting &&
+              _status == 'select') {
+            return const ChopPayLoadingView(
+              message: 'Loading available Sierra Leone payment channels...',
+            );
           }
           if (snap.hasError) {
             return ChopPayErrorState(
@@ -129,8 +204,11 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
 
-          if (_selectedMethod.isEmpty && methods.isNotEmpty) {
-            _selectedMethod = methods.first['label'].toString();
+          if (_selectedChannel.isEmpty && methods.isNotEmpty) {
+            final first = methods.first;
+            _selectedChannel = (first['channel'] ?? first['id'] ?? '').toString();
+            _selectedLabel = (first['label'] ?? '').toString();
+            _requiresPhone = first['requiresPhoneNumber'] == true;
           }
 
           return ListView(
@@ -140,7 +218,8 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                 const SimulationModeBanner(),
                 const SizedBox(height: 16),
               ],
-              // Authoritative Payment Amount Summary
+
+              // Authoritative Payment Amount Header
               Container(
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
@@ -187,18 +266,32 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
               ],
 
               if (_status == 'select') ...[
-                Text('Available Payment Options',
+                Text('Select Payment Method',
                     style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 10),
                 ...methods.map(
                   (m) {
-                    final label = m['label'].toString();
-                    final subtitle = m['subtitle'].toString();
-                    final selected = _selectedMethod == label;
+                    final channel = (m['channel'] ?? m['id'] ?? '').toString();
+                    final label = (m['label'] ?? '').toString();
+                    final subtitle = (m['subtitle'] ?? '').toString();
+                    final needsPhone = m['requiresPhoneNumber'] == true;
+                    final selected = _selectedChannel == channel;
+
+                    final icon = channel == 'orange_money'
+                        ? Icons.phone_android_rounded
+                        : channel == 'q_money'
+                            ? Icons.smartphone_rounded
+                            : Icons.account_balance_wallet_outlined;
+
                     return Container(
                       margin: const EdgeInsets.only(bottom: 10),
                       child: InkWell(
-                        onTap: () => setState(() => _selectedMethod = label),
+                        onTap: () => setState(() {
+                          _selectedChannel = channel;
+                          _selectedLabel = label;
+                          _requiresPhone = needsPhone;
+                          _errorMsg = null;
+                        }),
                         borderRadius: BorderRadius.circular(14),
                         child: Container(
                           padding: const EdgeInsets.all(14),
@@ -216,8 +309,22 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                           ),
                           child: Row(
                             children: [
-                              const Icon(Icons.account_balance_wallet_outlined,
-                                  color: ChopPayColors.secondaryGreen),
+                              Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? ChopPayColors.primaryGreen
+                                      : ChopPayColors.background,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(
+                                  icon,
+                                  color: selected
+                                      ? ChopPayColors.white
+                                      : ChopPayColors.secondaryGreen,
+                                ),
+                              ),
                               const SizedBox(width: 12),
                               Expanded(
                                 child: Column(
@@ -243,14 +350,28 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                     );
                   },
                 ),
+
+                if (_requiresPhone) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _phoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: InputDecoration(
+                      labelText: _selectedChannel == 'orange_money'
+                          ? 'Orange Money Phone Number (+232) *'
+                          : 'Q Money Phone Number (+232) *',
+                      hintText: '+232 76 123 456',
+                      prefixIcon: const Icon(Icons.phone_outlined),
+                    ),
+                  ),
+                ],
+
                 const SizedBox(height: 18),
                 ChopPayPrimaryButton(
                   label:
                       'Authorise & Pay ${AppConstants.formatMoney(widget.amountMinor)}',
                   isLoading: _initiating,
-                  onPressed: _selectedMethod.isEmpty
-                      ? null
-                      : () => _initiatePayment(_selectedMethod),
+                  onPressed: _selectedChannel.isEmpty ? null : _initiatePayment,
                 ),
               ] else if (_status == 'processing') ...[
                 Container(
@@ -262,7 +383,9 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                   ),
                   child: Column(
                     children: [
-                      const CircularProgressIndicator(color: ChopPayColors.primaryGreen),
+                      const CircularProgressIndicator(
+                        color: ChopPayColors.primaryGreen,
+                      ),
                       const SizedBox(height: 14),
                       Text(
                         _isSimulated
@@ -271,16 +394,48 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                         textAlign: TextAlign.center,
                       ),
+                      if (_paymentCode != null || _ussdCode != null) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: ChopPayColors.subtleSuccessGreen,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Column(
+                            children: [
+                              if (_ussdCode != null)
+                                Text(
+                                  'Dial USSD: $_ussdCode',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 16,
+                                    color: ChopPayColors.darkGreen,
+                                  ),
+                                ),
+                              if (_paymentCode != null)
+                                Text(
+                                  'Payment Code: $_paymentCode',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    color: ChopPayColors.textPrimary,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       Text(
                         _isSimulated
-                            ? 'Backend payment verification & receipt generation will run for your selected test scenario:'
-                            : 'Complete payment in the Monime checkout window. Your order updates automatically once our backend verifies the Monime webhook.',
+                            ? 'Backend verification, transaction ledger sync, and digital receipt issuance will execute for your selected test scenario:'
+                            : 'Authorise the payment on your phone (Orange Money / Q Money / Monime Checkout), then tap Verify Payment Status below.',
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
+                      const SizedBox(height: 16),
                       if (_isSimulated) ...[
-                        const SizedBox(height: 16),
                         ChopPayPrimaryButton(
                           label: 'Simulate Verified Success',
                           isLoading: _verifying,
@@ -289,13 +444,33 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                         const SizedBox(height: 10),
                         ChopPayOutlinedButton(
                           label: 'Simulate Failed Payment',
-                          onPressed: _verifying ? null : () => _triggerSimulation('failed'),
-                        ),
-                        const SizedBox(height: 10),
-                        TextButton(
                           onPressed:
-                              _verifying ? null : () => _triggerSimulation('cancelled'),
-                          child: const Text('Simulate Customer Cancelled'),
+                              _verifying ? null : () => _triggerSimulation('failed'),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 12,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            TextButton(
+                              onPressed: _verifying
+                                  ? null
+                                  : () => _triggerSimulation('cancelled'),
+                              child: const Text('Simulate Cancelled'),
+                            ),
+                            TextButton(
+                              onPressed: _verifying
+                                  ? null
+                                  : () => _triggerSimulation('expired'),
+                              child: const Text('Simulate Expired'),
+                            ),
+                          ],
+                        ),
+                      ] else ...[
+                        ChopPayPrimaryButton(
+                          label: 'Verify Payment Status with Monime',
+                          isLoading: _verifying,
+                          onPressed: _verifyLiveMonimeStatus,
                         ),
                       ],
                     ],
@@ -331,7 +506,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                         ),
                       const SizedBox(height: 18),
                       ChopPayPrimaryButton(
-                        label: 'Back to Orders & Receipts',
+                        label: 'View Orders & Digital Receipts',
                         onPressed: () => context.go('/customer'),
                       ),
                     ],
@@ -352,13 +527,20 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                       Text(
                         _status == 'cancelled'
                             ? 'Payment Cancelled'
-                            : 'Payment Failed',
+                            : _status == 'expired'
+                                ? 'Payment Expired'
+                                : 'Payment Failed',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const SizedBox(height: 14),
                       ChopPayPrimaryButton(
                         label: 'Retry Payment',
-                        onPressed: () => setState(() => _status = 'select'),
+                        onPressed: () => setState(() {
+                          _status = 'select';
+                          _transactionRef = null;
+                          _paymentCode = null;
+                          _ussdCode = null;
+                        }),
                       ),
                     ],
                   ),

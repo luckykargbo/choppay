@@ -4,6 +4,7 @@ import 'package:choppay/core/services/convex_client_service.dart';
 import 'package:choppay/data/models/choppay_models.dart';
 import 'package:choppay/data/repositories/choppay_repository.dart';
 import 'package:choppay/features/cart/providers/cart_provider.dart';
+import 'package:choppay/features/payments/presentation/payment_screen.dart';
 
 void main() {
   group('AppConstants.formatMoney (Integer Minor Currency Units)', () {
@@ -97,6 +98,21 @@ void main() {
       expect(AccountType.fromWire('staff'), AccountType.staff);
       expect(AccountType.fromWire('admin'), AccountType.admin);
       expect(AccountType.fromWire('unknown_role'), AccountType.customer);
+    });
+  });
+
+  group('Sierra Leone Orange Money & Q Money phone validation', () {
+    test('accepts valid +232, 232, 0-prefixed, and 8-digit SL mobile numbers', () {
+      expect(PaymentScreen.validateSierraLeonePhone('+232 76 123 456'), isNull);
+      expect(PaymentScreen.validateSierraLeonePhone('076123456'), isNull);
+      expect(PaymentScreen.validateSierraLeonePhone('23231987654'), isNull);
+      expect(PaymentScreen.validateSierraLeonePhone('78112233'), isNull);
+    });
+
+    test('rejects invalid or short phone numbers', () {
+      expect(PaymentScreen.validateSierraLeonePhone('12345'), isNotNull);
+      expect(PaymentScreen.validateSierraLeonePhone(''), isNotNull);
+      expect(PaymentScreen.validateSierraLeonePhone('+14155552671'), isNotNull);
     });
   });
 }

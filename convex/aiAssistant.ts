@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireProfile } from "./lib/auth";
+import { getConfiguredEnv } from "./lib/env";
 import { Id } from "./_generated/dataModel";
 
 export interface ExtractedFoodFilters {
@@ -353,7 +354,7 @@ export const askFoodAssistant = action({
     let filters = parsePromptDeterministically(trimmed);
     let usedFallbackParser = true;
 
-    const geminiKey = process.env.GEMINI_API_KEY;
+    const geminiKey = getConfiguredEnv(process.env.GEMINI_API_KEY);
     if (geminiKey) {
       try {
         const llmResp = await fetch(

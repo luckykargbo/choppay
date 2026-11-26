@@ -15,6 +15,7 @@ import {
   normalizeSierraLeonePhone,
 } from "./lib/auth";
 import { Id } from "./_generated/dataModel";
+import { getConfiguredEnv, isEnvSlotPresent } from "./lib/env";
 
 /**
  * PHASE 11 INTERNAL VERIFICATION HARNESS (CLI-only, never callable by public mobile clients).
@@ -35,18 +36,36 @@ export const inspectEnvironmentAndTables = internalQuery({
 
     return {
       envConfigured: {
-        GOOGLE_CLIENT_ID: Boolean(process.env.GOOGLE_CLIENT_ID),
-        MONIME_ACCESS_TOKEN: Boolean(process.env.MONIME_ACCESS_TOKEN),
-        MONIME_SPACE_ID: Boolean(process.env.MONIME_SPACE_ID),
-        MONIME_WEBHOOK_SECRET: Boolean(process.env.MONIME_WEBHOOK_SECRET),
-        MONIME_FINANCIAL_ACCOUNT_ID: Boolean(process.env.MONIME_FINANCIAL_ACCOUNT_ID),
-        SMTP_HOST: Boolean(process.env.SMTP_HOST),
-        SMTP_PORT: Boolean(process.env.SMTP_PORT),
-        SMTP_USER: Boolean(process.env.SMTP_USER),
-        SMTP_PASS: Boolean(process.env.SMTP_PASS || process.env.SMTP_PASSWORD),
-        SMTP_FROM: Boolean(process.env.SMTP_FROM),
-        SMTP_SECURE: Boolean(process.env.SMTP_SECURE),
-        GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY),
+        GOOGLE_CLIENT_ID: Boolean(getConfiguredEnv(process.env.GOOGLE_CLIENT_ID)),
+        MONIME_ACCESS_TOKEN: Boolean(getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN)),
+        MONIME_SPACE_ID: Boolean(getConfiguredEnv(process.env.MONIME_SPACE_ID)),
+        MONIME_WEBHOOK_SECRET: Boolean(getConfiguredEnv(process.env.MONIME_WEBHOOK_SECRET)),
+        MONIME_WEBHOOK_URL: Boolean(getConfiguredEnv(process.env.MONIME_WEBHOOK_URL)),
+        MONIME_FINANCIAL_ACCOUNT_ID: Boolean(getConfiguredEnv(process.env.MONIME_FINANCIAL_ACCOUNT_ID)),
+        SMTP_HOST: Boolean(getConfiguredEnv(process.env.SMTP_HOST)),
+        SMTP_PORT: Boolean(getConfiguredEnv(process.env.SMTP_PORT)),
+        SMTP_USER: Boolean(getConfiguredEnv(process.env.SMTP_USER)),
+        SMTP_PASS: Boolean(getConfiguredEnv(process.env.SMTP_PASS) || getConfiguredEnv(process.env.SMTP_PASSWORD)),
+        SMTP_FROM: Boolean(getConfiguredEnv(process.env.SMTP_FROM)),
+        SMTP_SECURE: isEnvSlotPresent(process.env.SMTP_SECURE),
+        SMTP_APP_NAME: Boolean(getConfiguredEnv(process.env.SMTP_APP_NAME)),
+        GEMINI_API_KEY: Boolean(getConfiguredEnv(process.env.GEMINI_API_KEY)),
+      },
+      envSlotsPresent: {
+        GOOGLE_CLIENT_ID: isEnvSlotPresent(process.env.GOOGLE_CLIENT_ID),
+        MONIME_ACCESS_TOKEN: isEnvSlotPresent(process.env.MONIME_ACCESS_TOKEN),
+        MONIME_SPACE_ID: isEnvSlotPresent(process.env.MONIME_SPACE_ID),
+        MONIME_WEBHOOK_SECRET: isEnvSlotPresent(process.env.MONIME_WEBHOOK_SECRET),
+        MONIME_WEBHOOK_URL: isEnvSlotPresent(process.env.MONIME_WEBHOOK_URL),
+        MONIME_FINANCIAL_ACCOUNT_ID: isEnvSlotPresent(process.env.MONIME_FINANCIAL_ACCOUNT_ID),
+        SMTP_HOST: isEnvSlotPresent(process.env.SMTP_HOST),
+        SMTP_PORT: isEnvSlotPresent(process.env.SMTP_PORT),
+        SMTP_USER: isEnvSlotPresent(process.env.SMTP_USER),
+        SMTP_PASS: isEnvSlotPresent(process.env.SMTP_PASS),
+        SMTP_FROM: isEnvSlotPresent(process.env.SMTP_FROM),
+        SMTP_SECURE: isEnvSlotPresent(process.env.SMTP_SECURE),
+        SMTP_APP_NAME: isEnvSlotPresent(process.env.SMTP_APP_NAME),
+        GEMINI_API_KEY: isEnvSlotPresent(process.env.GEMINI_API_KEY),
       },
       liveCounts: {
         profiles: profiles.length,

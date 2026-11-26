@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireAdmin } from "./lib/auth";
+import { getConfiguredEnv } from "./lib/env";
 
 export const EMAIL_TEMPLATE_UNION = v.union(
   v.literal("registration"),
@@ -160,19 +161,20 @@ export const getSmtpConfigStatusForAdmin = query({
   args: {},
   handler: async (ctx) => {
     await requireAdmin(ctx);
-    const hasPass = Boolean(process.env.SMTP_PASS || process.env.SMTP_PASSWORD);
+    const hasHost = Boolean(getConfiguredEnv(process.env.SMTP_HOST));
+    const hasPort = Boolean(getConfiguredEnv(process.env.SMTP_PORT));
+    const hasUser = Boolean(getConfiguredEnv(process.env.SMTP_USER));
+    const hasPass = Boolean(
+      getConfiguredEnv(process.env.SMTP_PASS) ||
+        getConfiguredEnv(process.env.SMTP_PASSWORD)
+    );
     return {
-      configured: Boolean(
-        process.env.SMTP_HOST &&
-          process.env.SMTP_PORT &&
-          process.env.SMTP_USER &&
-          hasPass
-      ),
-      hasHost: Boolean(process.env.SMTP_HOST),
-      hasPort: Boolean(process.env.SMTP_PORT),
-      hasUser: Boolean(process.env.SMTP_USER),
+      configured: Boolean(hasHost && hasPort && hasUser && hasPass),
+      hasHost,
+      hasPort,
+      hasUser,
       hasPass,
-      hasFrom: Boolean(process.env.SMTP_FROM),
+      hasFrom: Boolean(getConfiguredEnv(process.env.SMTP_FROM)),
     };
   },
 });

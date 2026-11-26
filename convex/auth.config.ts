@@ -1,14 +1,12 @@
 // Google OAuth OIDC JWT verification (sole supported login provider).
-// Once you create your Google OAuth Web Client ID in Google Cloud Console:
-// 1. Set it securely in Convex:
-//      npx convex env set GOOGLE_CLIENT_ID <your-real-google-web-client-id>
-// 2. Uncomment the provider entry below and run `npx convex dev --once`.
-// Never fabricate a placeholder Client ID.
+// Reads GOOGLE_CLIENT_ID directly from Convex Dashboard Environment Variables.
+// Replace CHANGE_ME_GOOGLE_WEB_CLIENT_ID with your real Google Web Client ID
+// in Convex Dashboard to activate live Google Sign-In automatically.
 export default {
   providers: [
-    // {
-    //   domain: "https://accounts.google.com",
-    //   applicationID: process.env.GOOGLE_CLIENT_ID!,
-    // },
+    {
+      domain: "https://accounts.google.com",
+      applicationID: process.env.GOOGLE_CLIENT_ID!,
+    },
   ],
 };

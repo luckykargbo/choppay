@@ -17,6 +17,7 @@ import type * as emailOutbox from "../emailOutbox.js";
 import type * as emailSender from "../emailSender.js";
 import type * as http from "../http.js";
 import type * as lib_auth from "../lib/auth.js";
+import type * as lib_env from "../lib/env.js";
 import type * as orders from "../orders.js";
 import type * as payments from "../payments.js";
 import type * as profiles from "../profiles.js";
@@ -42,6 +43,7 @@ declare const fullApi: ApiFromModules<{
   emailSender: typeof emailSender;
   http: typeof http;
   "lib/auth": typeof lib_auth;
+  "lib/env": typeof lib_env;
   orders: typeof orders;
   payments: typeof payments;
   profiles: typeof profiles;

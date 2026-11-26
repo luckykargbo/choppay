@@ -4,6 +4,7 @@ import nodemailer from "nodemailer";
 import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { getConfiguredEnv } from "./lib/env";
 
 /**
  * Secure Node.js SMTP delivery action.
@@ -28,12 +29,15 @@ export const sendQueuedEmail = internalAction({
       return { delivered: false, status: "already_sent_or_missing" };
     }
 
-    const host = process.env.SMTP_HOST;
-    const portRaw = process.env.SMTP_PORT;
-    const user = process.env.SMTP_USER;
-    const pass = process.env.SMTP_PASS ?? process.env.SMTP_PASSWORD;
-    const from = process.env.SMTP_FROM ?? user;
-    const senderName = process.env.SMTP_APP_NAME ?? "ChopPay Sierra Leone";
+    const host = getConfiguredEnv(process.env.SMTP_HOST);
+    const portRaw = getConfiguredEnv(process.env.SMTP_PORT);
+    const user = getConfiguredEnv(process.env.SMTP_USER);
+    const pass =
+      getConfiguredEnv(process.env.SMTP_PASS) ??
+      getConfiguredEnv(process.env.SMTP_PASSWORD);
+    const from = getConfiguredEnv(process.env.SMTP_FROM) ?? user;
+    const senderName =
+      getConfiguredEnv(process.env.SMTP_APP_NAME) ?? "ChopPay Sierra Leone";
 
     if (!host || !portRaw || !user || !pass || !from) {
       await ctx.runMutation(internal.emailOutbox.recordEmailDeliveryAttempt, {

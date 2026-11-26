@@ -17,6 +17,7 @@ import {
   writeAuditLog,
 } from "./lib/auth";
 import { Id } from "./_generated/dataModel";
+import { getConfiguredEnv } from "./lib/env";
 
 const PAYMENT_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -32,9 +33,12 @@ export const getPaymentProviderConfig = query({
   args: {},
   handler: async () => {
     const hasMonime = Boolean(
-      process.env.MONIME_ACCESS_TOKEN && process.env.MONIME_SPACE_ID
+      getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN) &&
+        getConfiguredEnv(process.env.MONIME_SPACE_ID)
     );
-    const hasWebhookSecret = Boolean(process.env.MONIME_WEBHOOK_SECRET);
+    const hasWebhookSecret = Boolean(
+      getConfiguredEnv(process.env.MONIME_WEBHOOK_SECRET)
+    );
 
     if (hasMonime) {
       return {
@@ -809,8 +813,8 @@ export const initiatePayment = action({
       throw new ConvexError("PROFILE_NOT_FOUND: Complete onboarding first.");
     }
 
-    const monimeToken = process.env.MONIME_ACCESS_TOKEN;
-    const monimeSpaceId = process.env.MONIME_SPACE_ID;
+    const monimeToken = getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN);
+    const monimeSpaceId = getConfiguredEnv(process.env.MONIME_SPACE_ID);
     const useMonime = Boolean(monimeToken && monimeSpaceId);
     const channel = args.paymentChannel ?? "monime_checkout";
 
@@ -1031,8 +1035,8 @@ export const verifyMonimePaymentStatus = action({
       };
     }
 
-    const monimeToken = process.env.MONIME_ACCESS_TOKEN;
-    const monimeSpaceId = process.env.MONIME_SPACE_ID;
+    const monimeToken = getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN);
+    const monimeSpaceId = getConfiguredEnv(process.env.MONIME_SPACE_ID);
     if (!monimeToken || !monimeSpaceId || !payment.providerSessionId) {
       throw new ConvexError(
         "PROVIDER_UNCONFIGURED: Live Monime credentials or session ID missing."
@@ -1305,9 +1309,11 @@ export const dispatchMonimeRefundPayout = internalAction({
     reason: v.string(),
   },
   handler: async (ctx, args): Promise<{ dispatched: boolean; status: string }> => {
-    const monimeToken = process.env.MONIME_ACCESS_TOKEN;
-    const monimeSpaceId = process.env.MONIME_SPACE_ID;
-    const financialAccountId = process.env.MONIME_FINANCIAL_ACCOUNT_ID;
+    const monimeToken = getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN);
+    const monimeSpaceId = getConfiguredEnv(process.env.MONIME_SPACE_ID);
+    const financialAccountId = getConfiguredEnv(
+      process.env.MONIME_FINANCIAL_ACCOUNT_ID
+    );
     if (!monimeToken || !monimeSpaceId || !financialAccountId) {
       return { dispatched: false, status: "pending_manual_reconciliation" };
     }

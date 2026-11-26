@@ -1,6 +1,7 @@
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { getConfiguredEnv } from "./lib/env";
 
 const http = httpRouter();
 
@@ -12,20 +13,26 @@ http.route({
   path: "/health",
   method: "GET",
   handler: httpAction(async () => {
-    const smtpPass = process.env.SMTP_PASS ?? process.env.SMTP_PASSWORD;
+    const smtpPass =
+      getConfiguredEnv(process.env.SMTP_PASS) ??
+      getConfiguredEnv(process.env.SMTP_PASSWORD);
+    const monimeToken = getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN);
+    const monimeSpace = getConfiguredEnv(process.env.MONIME_SPACE_ID);
+    const webhookSecret = getConfiguredEnv(process.env.MONIME_WEBHOOK_SECRET);
     return new Response(
       JSON.stringify({
         service: "ChopPay Convex Backend",
         status: "ok",
-        googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID),
-        monimeConfigured: Boolean(
-          process.env.MONIME_ACCESS_TOKEN && process.env.MONIME_SPACE_ID
-        ),
-        monimeWebhookConfigured: Boolean(process.env.MONIME_WEBHOOK_SECRET),
+        googleOAuthConfigured: Boolean(getConfiguredEnv(process.env.GOOGLE_CLIENT_ID)),
+        monimeConfigured: Boolean(monimeToken && monimeSpace),
+        monimeWebhookConfigured: Boolean(webhookSecret),
+        monimeWebhookUrl:
+          getConfiguredEnv(process.env.MONIME_WEBHOOK_URL) ??
+          "https://lovely-hedgehog-598.convex.site/webhooks/monime",
         smtpConfigured: Boolean(
-          process.env.SMTP_HOST &&
-            process.env.SMTP_PORT &&
-            process.env.SMTP_USER &&
+          getConfiguredEnv(process.env.SMTP_HOST) &&
+            getConfiguredEnv(process.env.SMTP_PORT) &&
+            getConfiguredEnv(process.env.SMTP_USER) &&
             smtpPass
         ),
         timestamp: Date.now(),
@@ -54,7 +61,7 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     const rawBody = await request.text();
-    const webhookSecret = process.env.MONIME_WEBHOOK_SECRET;
+    const webhookSecret = getConfiguredEnv(process.env.MONIME_WEBHOOK_SECRET);
 
     if (!webhookSecret) {
       return new Response(

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -240,9 +241,26 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                     ),
                     if (_transactionRef != null) ...[
                       const SizedBox(height: 8),
-                      ChopPayStatusBadge(
-                        label: 'Ref: $_transactionRef',
-                        isPositive: false,
+                      InkWell(
+                        onTap: () {
+                          Clipboard.setData(ClipboardData(text: _transactionRef!));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Transaction reference copied')),
+                          );
+                        },
+                        borderRadius: BorderRadius.circular(12),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ChopPayStatusBadge(
+                              label: 'Ref: $_transactionRef',
+                              isPositive: false,
+                            ),
+                            const SizedBox(width: 6),
+                            const Icon(Icons.copy_rounded,
+                                size: 15, color: ChopPayColors.textSecondary),
+                          ],
+                        ),
                       ),
                     ],
                   ],
@@ -364,6 +382,31 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                       prefixIcon: const Icon(Icons.phone_outlined),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: ChopPayColors.subtleSuccessGreen,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: ChopPayColors.border),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.info_outline_rounded,
+                            size: 18, color: ChopPayColors.darkGreen),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _selectedChannel == 'orange_money'
+                                ? 'Orange Money SL (m17): Enter your active Orange Money number. Monime will issue a one-time USSD payment code to authorize with your Orange Money PIN.'
+                                : 'Q Money SL (m13): Enter your active Q Money number. Monime will issue a one-time USSD payment code to authorize with your Q Money PIN.',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
 
                 const SizedBox(height: 18),
@@ -405,74 +448,104 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                           ),
                           child: Column(
                             children: [
-                              if (_ussdCode != null)
-                                Text(
-                                  'Dial USSD: $_ussdCode',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 16,
-                                    color: ChopPayColors.darkGreen,
+                                if (_ussdCode != null)
+                                  Text(
+                                    'Dial USSD: $_ussdCode',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 16,
+                                      color: ChopPayColors.darkGreen,
+                                    ),
                                   ),
-                                ),
-                              if (_paymentCode != null)
-                                Text(
-                                  'Payment Code: $_paymentCode',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    color: ChopPayColors.textPrimary,
+                                if (_paymentCode != null)
+                                  Text(
+                                    'Payment Code: $_paymentCode',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      color: ChopPayColors.textPrimary,
+                                    ),
                                   ),
+                                const SizedBox(height: 6),
+                                TextButton.icon(
+                                  onPressed: () {
+                                    final toCopy = _ussdCode ?? _paymentCode ?? '';
+                                    Clipboard.setData(ClipboardData(text: toCopy));
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Payment code copied to clipboard'),
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.copy_rounded, size: 16),
+                                  label: const Text('Copy Payment Code'),
                                 ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 8),
+                        Text(
+                          _isSimulated
+                              ? 'Backend verification, transaction ledger sync, and digital receipt issuance will execute for your selected test scenario:'
+                              : 'Authorise the payment on your phone (Orange Money / Q Money / Monime Checkout), then tap Verify Payment Status below.',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 16),
+                        if (_isSimulated) ...[
+                          ChopPayPrimaryButton(
+                            label: 'Simulate Verified Success',
+                            isLoading: _verifying,
+                            onPressed: () => _triggerSimulation('succeeded'),
+                          ),
+                          const SizedBox(height: 10),
+                          ChopPayOutlinedButton(
+                            label: 'Simulate Failed Payment',
+                            onPressed:
+                                _verifying ? null : () => _triggerSimulation('failed'),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 12,
+                            alignment: WrapAlignment.center,
+                            children: [
+                              TextButton(
+                                onPressed: _verifying
+                                    ? null
+                                    : () => _triggerSimulation('cancelled'),
+                                child: const Text('Simulate Cancelled'),
+                              ),
+                              TextButton(
+                                onPressed: _verifying
+                                    ? null
+                                    : () => _triggerSimulation('expired'),
+                                child: const Text('Simulate Expired'),
+                              ),
                             ],
                           ),
-                        ),
-                      ],
-                      const SizedBox(height: 8),
-                      Text(
-                        _isSimulated
-                            ? 'Backend verification, transaction ledger sync, and digital receipt issuance will execute for your selected test scenario:'
-                            : 'Authorise the payment on your phone (Orange Money / Q Money / Monime Checkout), then tap Verify Payment Status below.',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: 16),
-                      if (_isSimulated) ...[
-                        ChopPayPrimaryButton(
-                          label: 'Simulate Verified Success',
-                          isLoading: _verifying,
-                          onPressed: () => _triggerSimulation('succeeded'),
-                        ),
-                        const SizedBox(height: 10),
-                        ChopPayOutlinedButton(
-                          label: 'Simulate Failed Payment',
-                          onPressed:
-                              _verifying ? null : () => _triggerSimulation('failed'),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 12,
-                          alignment: WrapAlignment.center,
-                          children: [
-                            TextButton(
-                              onPressed: _verifying
-                                  ? null
-                                  : () => _triggerSimulation('cancelled'),
-                              child: const Text('Simulate Cancelled'),
+                        ] else ...[
+                          if (_checkoutUrl != null && _checkoutUrl!.isNotEmpty) ...[
+                            ChopPayOutlinedButton(
+                              label: 'Open Monime Hosted Checkout',
+                              icon: Icons.open_in_new_rounded,
+                              onPressed: () async {
+                                final uri = Uri.parse(_checkoutUrl!);
+                                if (await canLaunchUrl(uri)) {
+                                  await launchUrl(
+                                    uri,
+                                    mode: LaunchMode.externalApplication,
+                                  );
+                                }
+                              },
                             ),
-                            TextButton(
-                              onPressed: _verifying
-                                  ? null
-                                  : () => _triggerSimulation('expired'),
-                              child: const Text('Simulate Expired'),
-                            ),
+                            const SizedBox(height: 10),
                           ],
-                        ),
-                      ] else ...[
-                        ChopPayPrimaryButton(
-                          label: 'Verify Payment Status with Monime',
-                          isLoading: _verifying,
-                          onPressed: _verifyLiveMonimeStatus,
-                        ),
-                      ],
+                          ChopPayPrimaryButton(
+                            label: 'Verify Payment Status with Monime',
+                            isLoading: _verifying,
+                            onPressed: _verifyLiveMonimeStatus,
+                          ),
+                        ],
                     ],
                   ),
                 ),

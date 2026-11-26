@@ -645,6 +645,54 @@ class ChopPayRepository {
         .toList();
   }
 
+  Future<Map<String, dynamic>> getAdminTransactionsLedger({
+    String? statusFilter,
+  }) async {
+    final res = await _convex.query('transactions:getAdminTransactionsLedger', {
+      if (statusFilter != null && statusFilter != 'all')
+        'statusFilter': statusFilter,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<List<Map<String, dynamic>>> listAllOrdersForAdmin({
+    String? statusFilter,
+  }) async {
+    final res = await _convex.query('admin:listAllOrdersForAdmin', {
+      if (statusFilter != null && statusFilter != 'all')
+        'statusFilter': statusFilter,
+    });
+    return (res as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> listAllRefundsForAdmin() async {
+    final res = await _convex.query('admin:listAllRefundsForAdmin');
+    return (res as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> detectSuspiciousTransactionsForAdmin() async {
+    final res = await _convex.query('admin:detectSuspiciousTransactionsForAdmin');
+    return (res as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> listRecentEmailDeliveriesForAdmin() async {
+    final res = await _convex.query('emailOutbox:listRecentEmailDeliveriesForAdmin');
+    return (res as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> getSmtpConfigStatusForAdmin() async {
+    final res = await _convex.query('emailOutbox:getSmtpConfigStatusForAdmin');
+    return Map<String, dynamic>.from(res as Map);
+  }
+
   Future<List<Map<String, dynamic>>> listAuditLogs() async {
     final res = await _convex.query('admin:listAuditLogs');
     return (res as List)

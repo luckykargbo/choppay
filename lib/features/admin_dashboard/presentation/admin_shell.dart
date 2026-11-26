@@ -7,9 +7,9 @@ import '../../../core/widgets/choppay_states.dart';
 import '../../../data/models/choppay_models.dart';
 import '../../../data/repositories/choppay_repository.dart';
 
-/// Section 8 & Section 15 — Administrator Dashboard Shell
+/// Section 8 — Complete Administrator Governance, Financial Ledger, Orders, Refunds,
+/// Suspicious Transaction Monitoring, SMTP Outbox & Audit Log Dashboard.
 /// Protected BOTH by router role guard AND strict backend `requireAdmin` enforcement.
-/// All 5 tabs are live-wired to Convex admin queries & mutations (zero placeholder screens).
 class AdminShell extends ConsumerStatefulWidget {
   const AdminShell({super.key});
 
@@ -25,9 +25,9 @@ class _AdminShellState extends ConsumerState<AdminShell> {
     const tabs = [
       _AdminOverviewTab(),
       _AdminRestaurantsTab(),
-      _AdminUsersTab(),
-      _AdminTransactionsTab(),
-      _AdminGovernanceTab(),
+      _AdminOrdersAndRefundsTab(),
+      _AdminLedgerAndRiskTab(),
+      _AdminUsersAndGovernanceTab(),
     ];
 
     return Scaffold(
@@ -46,22 +46,22 @@ class _AdminShellState extends ConsumerState<AdminShell> {
           NavigationDestination(
             icon: Icon(Icons.storefront_outlined),
             selectedIcon: Icon(Icons.storefront_rounded, color: ChopPayColors.primaryGreen),
-            label: 'Restaurants',
+            label: 'Venues',
           ),
           NavigationDestination(
-            icon: Icon(Icons.people_outline_rounded),
-            selectedIcon: Icon(Icons.people_rounded, color: ChopPayColors.primaryGreen),
-            label: 'Customers',
+            icon: Icon(Icons.receipt_long_outlined),
+            selectedIcon: Icon(Icons.receipt_long_rounded, color: ChopPayColors.primaryGreen),
+            label: 'Orders',
           ),
           NavigationDestination(
             icon: Icon(Icons.payments_outlined),
             selectedIcon: Icon(Icons.payments_rounded, color: ChopPayColors.primaryGreen),
-            label: 'Payments',
+            label: 'Ledger',
           ),
           NavigationDestination(
             icon: Icon(Icons.shield_outlined),
             selectedIcon: Icon(Icons.shield_rounded, color: ChopPayColors.primaryGreen),
-            label: 'Audit',
+            label: 'Admin',
           ),
         ],
       ),
@@ -116,19 +116,36 @@ class _AdminOverviewTabState extends ConsumerState<_AdminOverviewTab> {
                   physics: const NeverScrollableScrollPhysics(),
                   mainAxisSpacing: 12,
                   crossAxisSpacing: 12,
-                  childAspectRatio: 1.5,
+                  childAspectRatio: 1.45,
                   children: [
                     _AdminMetric('Customers', '${d['totalCustomers'] ?? 0}'),
                     _AdminMetric('Pending Approvals', '${d['pendingRestaurants'] ?? 0}'),
-                    _AdminMetric('Approved Restaurants', '${d['approvedRestaurants'] ?? 0}'),
+                    _AdminMetric('Approved Venues', '${d['approvedRestaurants'] ?? 0}'),
                     _AdminMetric('Total Orders', '${d['totalOrders'] ?? 0}'),
                     _AdminMetric(
-                      'Gross Volume',
+                      'Gross Settled',
                       AppConstants.formatMoney(
                         (d['totalGrossVolumeMinor'] as num? ?? 0).toInt(),
                       ),
                     ),
+                    _AdminMetric(
+                      'Net Volume',
+                      AppConstants.formatMoney(
+                        (d['netSettledVolumeMinor'] as num? ?? 0).toInt(),
+                      ),
+                    ),
+                    _AdminMetric(
+                      'Refunded (${d['totalRefunds'] ?? 0})',
+                      AppConstants.formatMoney(
+                        (d['totalRefundedMinor'] as num? ?? 0).toInt(),
+                      ),
+                    ),
                     _AdminMetric('Payment Failures', '${d['failedTransactions'] ?? 0}'),
+                    _AdminMetric('Risk Alerts', '${d['suspiciousAlertCount'] ?? 0}'),
+                    _AdminMetric(
+                      'Emails (Sent/Fail)',
+                      '${d['emailSentCount'] ?? 0} / ${d['emailFailedCount'] ?? 0}',
+                    ),
                   ],
                 ),
               ],
@@ -178,7 +195,7 @@ class _AdminRestaurantsTabState extends ConsumerState<_AdminRestaurantsTab> {
             return const ChopPayEmptyState(
               icon: Icons.storefront_outlined,
               title: 'No restaurant applications',
-              subtitle: 'New restaurant registrations will appear here for verification.',
+              subtitle: 'New restaurant registrations appear here for approval.',
             );
           }
           return ListView.separated(
@@ -250,83 +267,159 @@ class _AdminRestaurantsTabState extends ConsumerState<_AdminRestaurantsTab> {
   }
 }
 
-class _AdminUsersTab extends ConsumerStatefulWidget {
-  const _AdminUsersTab();
+class _AdminOrdersAndRefundsTab extends ConsumerStatefulWidget {
+  const _AdminOrdersAndRefundsTab();
 
   @override
-  ConsumerState<_AdminUsersTab> createState() => _AdminUsersTabState();
+  ConsumerState<_AdminOrdersAndRefundsTab> createState() =>
+      _AdminOrdersAndRefundsTabState();
 }
 
-class _AdminUsersTabState extends ConsumerState<_AdminUsersTab> {
+class _AdminOrdersAndRefundsTabState
+    extends ConsumerState<_AdminOrdersAndRefundsTab> {
+  int _section = 0; // 0 = All Orders, 1 = Refunds
+
   @override
   Widget build(BuildContext context) {
     final repo = ref.watch(chopPayRepositoryProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Customers & Accounts')),
-      body: FutureBuilder<List<UserProfile>>(
-        future: repo.listAllUsersForAdmin(),
-        builder: (ctx, snap) {
-          if (snap.connectionState == ConnectionState.waiting) {
-            return const ChopPayLoadingView(message: 'Loading user directory...');
-          }
-          if (snap.hasError) {
-            return ChopPayErrorState(
-              message: snap.error.toString(),
-              onRetry: () => setState(() {}),
-            );
-          }
-          final users = snap.data ?? [];
-          if (users.isEmpty) {
-            return const ChopPayEmptyState(
-              icon: Icons.people_outline_rounded,
-              title: 'No registered users yet',
-              subtitle: 'Users authenticated via Google OAuth appear here.',
-            );
-          }
-          return ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: users.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 10),
-            itemBuilder: (_, i) {
-              final u = users[i];
-              final isSuspended = u.status == 'suspended';
-              return ListTile(
-                tileColor: ChopPayColors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: const BorderSide(color: ChopPayColors.border),
-                ),
-                title: Text(u.fullName, style: Theme.of(context).textTheme.titleSmall),
-                subtitle: Text('${u.email} • ${u.accountType.toWire()}'),
-                trailing: u.accountType == AccountType.admin
-                    ? const ChopPayStatusBadge(label: 'ADMIN')
-                    : TextButton(
-                        onPressed: () async {
-                          await repo.updateUserStatusByAdmin(
-                            profileId: u.id,
-                            status: isSuspended ? 'active' : 'suspended',
+      appBar: AppBar(title: const Text('Orders & Refunds')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 0, label: Text('All Orders')),
+                ButtonSegment(value: 1, label: Text('Refunds')),
+              ],
+              selected: {_section},
+              onSelectionChanged: (s) => setState(() => _section = s.first),
+            ),
+          ),
+          Expanded(
+            child: _section == 0
+                ? FutureBuilder<List<Map<String, dynamic>>>(
+                    future: repo.listAllOrdersForAdmin(),
+                    builder: (ctx, snap) {
+                      if (snap.connectionState == ConnectionState.waiting) {
+                        return const ChopPayLoadingView(message: 'Loading orders...');
+                      }
+                      if (snap.hasError) {
+                        return ChopPayErrorState(
+                          message: snap.error.toString(),
+                          onRetry: () => setState(() {}),
+                        );
+                      }
+                      final orders = snap.data ?? [];
+                      if (orders.isEmpty) {
+                        return const ChopPayEmptyState(
+                          icon: Icons.receipt_long_outlined,
+                          title: 'No orders yet',
+                          subtitle: 'Customer orders across all restaurants appear here.',
+                        );
+                      }
+                      return ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: orders.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (_, i) {
+                          final o = orders[i];
+                          final total = (o['totalAmountMinor'] as num? ?? 0).toInt();
+                          final st = (o['status'] ?? '').toString();
+                          return ListTile(
+                            tileColor: ChopPayColors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: const BorderSide(color: ChopPayColors.border),
+                            ),
+                            title: Text(
+                              '${o['orderReference'] ?? ''} • ${AppConstants.formatMoney(total)}',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            subtitle: Text(
+                              '${o['restaurantName'] ?? ''} • ${o['customerName'] ?? ''} • ${o['orderType'] ?? ''}',
+                            ),
+                            trailing: ChopPayStatusBadge(
+                              label: st.toUpperCase(),
+                              isPositive: st == 'completed' || st == 'confirmed',
+                              isWarning: st == 'pending' || st == 'preparing',
+                              isError: st == 'cancelled' || st == 'rejected',
+                            ),
                           );
-                          if (mounted) setState(() {});
                         },
-                        child: Text(isSuspended ? 'Restore' : 'Suspend'),
-                      ),
-              );
-            },
-          );
-        },
+                      );
+                    },
+                  )
+                : FutureBuilder<List<Map<String, dynamic>>>(
+                    future: repo.listAllRefundsForAdmin(),
+                    builder: (ctx, snap) {
+                      if (snap.connectionState == ConnectionState.waiting) {
+                        return const ChopPayLoadingView(message: 'Loading refunds...');
+                      }
+                      if (snap.hasError) {
+                        return ChopPayErrorState(
+                          message: snap.error.toString(),
+                          onRetry: () => setState(() {}),
+                        );
+                      }
+                      final refunds = snap.data ?? [];
+                      if (refunds.isEmpty) {
+                        return const ChopPayEmptyState(
+                          icon: Icons.currency_exchange_rounded,
+                          title: 'No refunds recorded',
+                          subtitle: 'All partial and full refunds appear here for review.',
+                        );
+                      }
+                      return ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: refunds.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (_, i) {
+                          final r = refunds[i];
+                          final amt = (r['amountMinor'] as num? ?? 0).toInt();
+                          final st = (r['status'] ?? 'pending').toString();
+                          return ListTile(
+                            tileColor: ChopPayColors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: const BorderSide(color: ChopPayColors.border),
+                            ),
+                            title: Text(
+                              '${r['transactionReference'] ?? ''} • ${AppConstants.formatMoney(amt)}',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            subtitle: Text(
+                              '${r['restaurantName'] ?? ''} — ${r['reason'] ?? ''}',
+                            ),
+                            trailing: ChopPayStatusBadge(
+                              label: st.toUpperCase(),
+                              isPositive: st == 'succeeded',
+                              isWarning: st == 'pending',
+                              isError: st == 'failed',
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _AdminTransactionsTab extends ConsumerStatefulWidget {
-  const _AdminTransactionsTab();
+class _AdminLedgerAndRiskTab extends ConsumerStatefulWidget {
+  const _AdminLedgerAndRiskTab();
 
   @override
-  ConsumerState<_AdminTransactionsTab> createState() => _AdminTransactionsTabState();
+  ConsumerState<_AdminLedgerAndRiskTab> createState() =>
+      _AdminLedgerAndRiskTabState();
 }
 
-class _AdminTransactionsTabState extends ConsumerState<_AdminTransactionsTab> {
+class _AdminLedgerAndRiskTabState
+    extends ConsumerState<_AdminLedgerAndRiskTab> {
   String _filter = 'all';
 
   @override
@@ -334,25 +427,31 @@ class _AdminTransactionsTabState extends ConsumerState<_AdminTransactionsTab> {
     final repo = ref.watch(chopPayRepositoryProvider);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Transactions & Failures'),
+        title: const Text('Ledger & Risk Monitor'),
         actions: [
           PopupMenuButton<String>(
             icon: const Icon(Icons.filter_list_rounded),
             onSelected: (v) => setState(() => _filter = v),
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'all', child: Text('All Payments')),
+              PopupMenuItem(value: 'all', child: Text('All Transactions')),
               PopupMenuItem(value: 'succeeded', child: Text('Succeeded')),
+              PopupMenuItem(value: 'partially_paid', child: Text('Partially Paid')),
+              PopupMenuItem(value: 'partially_refunded', child: Text('Partially Refunded')),
+              PopupMenuItem(value: 'refunded', child: Text('Refunded')),
               PopupMenuItem(value: 'failed', child: Text('Failed')),
-              PopupMenuItem(value: 'pending', child: Text('Pending')),
+              PopupMenuItem(value: 'expired', child: Text('Expired')),
             ],
           ),
         ],
       ),
-      body: FutureBuilder<List<PaymentRecordModel>>(
-        future: repo.listAllTransactionsForAdmin(statusFilter: _filter),
+      body: FutureBuilder<List<dynamic>>(
+        future: Future.wait([
+          repo.getAdminTransactionsLedger(statusFilter: _filter),
+          repo.detectSuspiciousTransactionsForAdmin(),
+        ]),
         builder: (ctx, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
-            return const ChopPayLoadingView(message: 'Loading transactions...');
+            return const ChopPayLoadingView(message: 'Loading financial ledger...');
           }
           if (snap.hasError) {
             return ChopPayErrorState(
@@ -360,41 +459,133 @@ class _AdminTransactionsTabState extends ConsumerState<_AdminTransactionsTab> {
               onRetry: () => setState(() {}),
             );
           }
-          final txns = snap.data ?? [];
-          if (txns.isEmpty) {
-            return const ChopPayEmptyState(
-              icon: Icons.payments_outlined,
-              title: 'No matching transactions',
-              subtitle: 'Verified Monime and Development Simulator records appear here.',
-            );
-          }
-          return ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: txns.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 10),
-            itemBuilder: (_, i) {
-              final p = txns[i];
-              return ListTile(
-                tileColor: ChopPayColors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: const BorderSide(color: ChopPayColors.border),
+          final ledger = Map<String, dynamic>.from(snap.data![0] as Map);
+          final summary = Map<String, dynamic>.from(ledger['summary'] as Map? ?? {});
+          final txns = (ledger['transactions'] as List? ?? [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          final alerts = (snap.data![1] as List<Map<String, dynamic>>);
+
+          return RefreshIndicator(
+            color: ChopPayColors.primaryGreen,
+            onRefresh: () async => setState(() {}),
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                // Financial Ledger Summary Card
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: ChopPayColors.subtleSuccessGreen,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: ChopPayColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Platform Financial Ledger',
+                          style: Theme.of(context).textTheme.titleSmall),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 6,
+                        children: [
+                          Text(
+                            'Net Settled: ${AppConstants.formatMoney((summary['totalNetSettledMinor'] as num? ?? 0).toInt())}',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            'Live: ${AppConstants.formatMoney((summary['totalLiveMinor'] as num? ?? 0).toInt())}',
+                          ),
+                          Text(
+                            'Sim: ${AppConstants.formatMoney((summary['totalSimulatedMinor'] as num? ?? 0).toInt())}',
+                          ),
+                          Text(
+                            'Refunded: ${AppConstants.formatMoney((summary['totalRefundedMinor'] as num? ?? 0).toInt())}',
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-                title: Text(
-                  '${p.transactionReference} • ${AppConstants.formatMoney(p.amountMinor)}',
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-                subtitle: Text(
-                  '${p.paymentMethodLabel}${p.failureReason != null ? ' — ${p.failureReason}' : ''}',
-                ),
-                trailing: ChopPayStatusBadge(
-                  label: p.status.toUpperCase(),
-                  isPositive: p.status == 'succeeded',
-                  isWarning: p.status == 'pending' || p.status == 'processing',
-                  isError: p.status == 'failed' || p.status == 'cancelled',
-                ),
-              );
-            },
+
+                if (alerts.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  Text('Suspicious / Duplicate Activity Alerts (${alerts.length})',
+                      style: Theme.of(context).textTheme.titleSmall),
+                  const SizedBox(height: 8),
+                  ...alerts.map(
+                    (a) => Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: ChopPayColors.errorSurface,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${a['code']} • ${a['transactionReference']}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: ChopPayColors.error,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            (a['description'] ?? '').toString(),
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 16),
+                Text('Transaction Records (${txns.length})',
+                    style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                if (txns.isEmpty)
+                  const ChopPayEmptyState(
+                    icon: Icons.payments_outlined,
+                    title: 'No matching transactions',
+                    subtitle: 'Verified Monime and simulator ledger entries appear here.',
+                  )
+                else
+                  ...txns.map((t) {
+                    final st = (t['status'] ?? '').toString();
+                    final orig = (t['originalAmountMinor'] as num? ?? 0).toInt();
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: ListTile(
+                        tileColor: ChopPayColors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: const BorderSide(color: ChopPayColors.border),
+                        ),
+                        title: Text(
+                          '${t['paymentReference'] ?? ''} • ${AppConstants.formatMoney(orig)}',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        subtitle: Text(
+                          '${t['paymentMethod'] ?? ''} • ${t['isSimulated'] == true ? 'SIM' : 'LIVE'} • Webhook: ${t['webhookVerified'] == true ? 'Verified' : 'Pending'}',
+                        ),
+                        trailing: ChopPayStatusBadge(
+                          label: st.toUpperCase(),
+                          isPositive: st == 'succeeded',
+                          isWarning: st == 'pending' ||
+                              st == 'processing' ||
+                              st == 'partially_paid' ||
+                              st == 'partially_refunded',
+                          isError: st == 'failed' || st == 'cancelled' || st == 'expired',
+                        ),
+                      ),
+                    );
+                  }),
+              ],
+            ),
           );
         },
       ),
@@ -402,14 +593,18 @@ class _AdminTransactionsTabState extends ConsumerState<_AdminTransactionsTab> {
   }
 }
 
-class _AdminGovernanceTab extends ConsumerStatefulWidget {
-  const _AdminGovernanceTab();
+class _AdminUsersAndGovernanceTab extends ConsumerStatefulWidget {
+  const _AdminUsersAndGovernanceTab();
 
   @override
-  ConsumerState<_AdminGovernanceTab> createState() => _AdminGovernanceTabState();
+  ConsumerState<_AdminUsersAndGovernanceTab> createState() =>
+      _AdminUsersAndGovernanceTabState();
 }
 
-class _AdminGovernanceTabState extends ConsumerState<_AdminGovernanceTab> {
+class _AdminUsersAndGovernanceTabState
+    extends ConsumerState<_AdminUsersAndGovernanceTab> {
+  int _section = 0; // 0 = Users, 1 = Emails, 2 = Audit Logs
+
   Future<void> _addCategory() async {
     final nameCtrl = TextEditingController();
     await showDialog<void>(
@@ -446,7 +641,7 @@ class _AdminGovernanceTabState extends ConsumerState<_AdminGovernanceTab> {
     final repo = ref.watch(chopPayRepositoryProvider);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Governance & Audit Logs'),
+        title: const Text('Users, Emails & Audit'),
         actions: [
           IconButton(
             tooltip: 'Add Category',
@@ -455,49 +650,203 @@ class _AdminGovernanceTabState extends ConsumerState<_AdminGovernanceTab> {
           ),
         ],
       ),
-      body: FutureBuilder<List<Map<String, dynamic>>>(
-        future: repo.listAuditLogs(),
-        builder: (ctx, snap) {
-          if (snap.connectionState == ConnectionState.waiting) {
-            return const ChopPayLoadingView(message: 'Loading audit logs...');
-          }
-          if (snap.hasError) {
-            return ChopPayErrorState(
-              message: snap.error.toString(),
-              onRetry: () => setState(() {}),
-            );
-          }
-          final logs = snap.data ?? [];
-          if (logs.isEmpty) {
-            return const ChopPayEmptyState(
-              icon: Icons.shield_outlined,
-              title: 'No audit events recorded yet',
-              subtitle: 'Security, verification, and payment audit entries appear here.',
-            );
-          }
-          return ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: logs.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 8),
-            itemBuilder: (_, i) {
-              final log = logs[i];
-              return ListTile(
-                tileColor: ChopPayColors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: const BorderSide(color: ChopPayColors.border),
-                ),
-                title: Text(
-                  (log['action'] ?? '').toString(),
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-                subtitle: Text(
-                  '${log['entityType'] ?? ''} • ${log['entityId'] ?? ''}',
-                ),
-              );
-            },
-          );
-        },
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 0, label: Text('Users')),
+                ButtonSegment(value: 1, label: Text('SMTP')),
+                ButtonSegment(value: 2, label: Text('Audit')),
+              ],
+              selected: {_section},
+              onSelectionChanged: (s) => setState(() => _section = s.first),
+            ),
+          ),
+          Expanded(
+            child: _section == 0
+                ? FutureBuilder<List<UserProfile>>(
+                    future: repo.listAllUsersForAdmin(),
+                    builder: (ctx, snap) {
+                      if (snap.connectionState == ConnectionState.waiting) {
+                        return const ChopPayLoadingView(message: 'Loading user directory...');
+                      }
+                      if (snap.hasError) {
+                        return ChopPayErrorState(
+                          message: snap.error.toString(),
+                          onRetry: () => setState(() {}),
+                        );
+                      }
+                      final users = snap.data ?? [];
+                      if (users.isEmpty) {
+                        return const ChopPayEmptyState(
+                          icon: Icons.people_outline_rounded,
+                          title: 'No registered users yet',
+                          subtitle: 'Users authenticated via Google OAuth appear here.',
+                        );
+                      }
+                      return ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: users.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (_, i) {
+                          final u = users[i];
+                          final isSuspended = u.status == 'suspended';
+                          return ListTile(
+                            tileColor: ChopPayColors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: const BorderSide(color: ChopPayColors.border),
+                            ),
+                            title: Text(u.fullName,
+                                style: Theme.of(context).textTheme.titleSmall),
+                            subtitle: Text('${u.email} • ${u.accountType.toWire()}'),
+                            trailing: u.accountType == AccountType.admin
+                                ? const ChopPayStatusBadge(label: 'ADMIN')
+                                : TextButton(
+                                    onPressed: () async {
+                                      await repo.updateUserStatusByAdmin(
+                                        profileId: u.id,
+                                        status: isSuspended ? 'active' : 'suspended',
+                                      );
+                                      if (mounted) setState(() {});
+                                    },
+                                    child: Text(isSuspended ? 'Restore' : 'Suspend'),
+                                  ),
+                          );
+                        },
+                      );
+                    },
+                  )
+                : _section == 1
+                    ? FutureBuilder<List<dynamic>>(
+                        future: Future.wait([
+                          repo.getSmtpConfigStatusForAdmin(),
+                          repo.listRecentEmailDeliveriesForAdmin(),
+                        ]),
+                        builder: (ctx, snap) {
+                          if (snap.connectionState == ConnectionState.waiting) {
+                            return const ChopPayLoadingView(
+                                message: 'Checking SMTP delivery queue...');
+                          }
+                          if (snap.hasError) {
+                            return ChopPayErrorState(
+                              message: snap.error.toString(),
+                              onRetry: () => setState(() {}),
+                            );
+                          }
+                          final smtp =
+                              Map<String, dynamic>.from(snap.data![0] as Map);
+                          final emails =
+                              snap.data![1] as List<Map<String, dynamic>>;
+                          return ListView(
+                            padding: const EdgeInsets.all(16),
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: smtp['configured'] == true
+                                      ? ChopPayColors.subtleSuccessGreen
+                                      : ChopPayColors.errorSurface,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Text(
+                                  smtp['configured'] == true
+                                      ? 'SMTP Configured & Active (Server mail credentials verified)'
+                                      : 'SMTP Not Configured — Configure server mail credentials in Convex Dashboard Settings.',
+                                  style: const TextStyle(fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              if (emails.isEmpty)
+                                const ChopPayEmptyState(
+                                  icon: Icons.mail_outline_rounded,
+                                  title: 'No email outbox records yet',
+                                  subtitle: 'Transactional emails appear here with real delivery states.',
+                                )
+                              else
+                                ...emails.map((e) {
+                                  final st = (e['status'] ?? '').toString();
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    child: ListTile(
+                                      tileColor: ChopPayColors.white,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                        side: const BorderSide(
+                                            color: ChopPayColors.border),
+                                      ),
+                                      title: Text(
+                                        (e['subject'] ?? '').toString(),
+                                        style:
+                                            Theme.of(context).textTheme.titleSmall,
+                                      ),
+                                      subtitle: Text(
+                                        '${e['toEmail'] ?? ''} • ${e['templateType'] ?? ''} • Attempts: ${e['attempts'] ?? 0}',
+                                      ),
+                                      trailing: ChopPayStatusBadge(
+                                        label: st.toUpperCase(),
+                                        isPositive: st == 'sent',
+                                        isWarning: st == 'queued' ||
+                                            st == 'skipped_unconfigured',
+                                        isError: st == 'failed',
+                                      ),
+                                    ),
+                                  );
+                                }),
+                            ],
+                          );
+                        },
+                      )
+                    : FutureBuilder<List<Map<String, dynamic>>>(
+                        future: repo.listAuditLogs(),
+                        builder: (ctx, snap) {
+                          if (snap.connectionState == ConnectionState.waiting) {
+                            return const ChopPayLoadingView(
+                                message: 'Loading audit logs...');
+                          }
+                          if (snap.hasError) {
+                            return ChopPayErrorState(
+                              message: snap.error.toString(),
+                              onRetry: () => setState(() {}),
+                            );
+                          }
+                          final logs = snap.data ?? [];
+                          if (logs.isEmpty) {
+                            return const ChopPayEmptyState(
+                              icon: Icons.shield_outlined,
+                              title: 'No audit events recorded yet',
+                              subtitle:
+                                  'Security, verification, and payment audit entries appear here.',
+                            );
+                          }
+                          return ListView.separated(
+                            padding: const EdgeInsets.all(16),
+                            itemCount: logs.length,
+                            separatorBuilder: (_, __) => const SizedBox(height: 8),
+                            itemBuilder: (_, i) {
+                              final log = logs[i];
+                              return ListTile(
+                                tileColor: ChopPayColors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  side: const BorderSide(color: ChopPayColors.border),
+                                ),
+                                title: Text(
+                                  (log['action'] ?? '').toString(),
+                                  style: Theme.of(context).textTheme.titleSmall,
+                                ),
+                                subtitle: Text(
+                                  '${log['entityType'] ?? ''} • ${log['entityId'] ?? ''}',
+                                ),
+                              );
+                            },
+                          );
+                        },
+                      ),
+          ),
+        ],
       ),
     );
   }
@@ -521,12 +870,17 @@ class _AdminMetric extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text(label, style: Theme.of(context).textTheme.bodySmall),
+          Text(label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 6),
           Text(
             value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              fontSize: 18,
+              fontSize: 17,
               fontWeight: FontWeight.w800,
               color: ChopPayColors.darkGreen,
             ),

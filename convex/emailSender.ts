@@ -31,8 +31,9 @@ export const sendQueuedEmail = internalAction({
     const host = process.env.SMTP_HOST;
     const portRaw = process.env.SMTP_PORT;
     const user = process.env.SMTP_USER;
-    const pass = process.env.SMTP_PASS;
+    const pass = process.env.SMTP_PASS ?? process.env.SMTP_PASSWORD;
     const from = process.env.SMTP_FROM ?? user;
+    const senderName = process.env.SMTP_APP_NAME ?? "ChopPay Sierra Leone";
 
     if (!host || !portRaw || !user || !pass || !from) {
       await ctx.runMutation(internal.emailOutbox.recordEmailDeliveryAttempt, {
@@ -59,7 +60,7 @@ export const sendQueuedEmail = internalAction({
       });
 
       const info = await transporter.sendMail({
-        from: `ChopPay Sierra Leone <${from}>`,
+        from: `${senderName} <${from}>`,
         to: email.toEmail,
         subject: email.subject,
         text: email.textBody,

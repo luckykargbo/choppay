@@ -173,16 +173,35 @@ class _TableSessionScreenState extends ConsumerState<TableSessionScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Select your table below to view your bill or place a dine-in order.',
+                        '${restaurant.cuisineLabel} • ${restaurant.address}, ${restaurant.city}',
                         style: TextStyle(
-                          color: ChopPayColors.white.withValues(alpha: 0.88),
+                          color: ChopPayColors.white.withValues(alpha: 0.92),
                           fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Browse the menu for delivery/pre-order/dine-in, or select your table below to pay or order at your table.',
+                        style: TextStyle(
+                          color: ChopPayColors.white.withValues(alpha: 0.85),
+                          fontSize: 12,
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
+                ChopPayPrimaryButton(
+                  label: 'Browse Full Menu & Order',
+                  icon: Icons.restaurant_menu_rounded,
+                  onPressed: () => context.push('/restaurant/${restaurant.id}'),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  'Or Select Your Dine-In Table',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
                 if (availableTables.isEmpty)
                   const ChopPayEmptyState(
                     icon: Icons.table_restaurant_outlined,

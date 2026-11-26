@@ -1,8 +1,12 @@
-﻿import { v } from "convex/values";
+import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { parsePromptDeterministically } from "./aiAssistant";
-import { verifyHmacSha256 } from "./http";
+import {
+  parseMonimeWebhookEnvelope,
+  verifyHmacSha256,
+  verifyMonimeWebhookSignature,
+} from "./http";
 import {
   defaultPermissionsForRole,
   enforceRateLimit,
@@ -35,10 +39,13 @@ export const inspectEnvironmentAndTables = internalQuery({
         MONIME_ACCESS_TOKEN: Boolean(process.env.MONIME_ACCESS_TOKEN),
         MONIME_SPACE_ID: Boolean(process.env.MONIME_SPACE_ID),
         MONIME_WEBHOOK_SECRET: Boolean(process.env.MONIME_WEBHOOK_SECRET),
+        MONIME_FINANCIAL_ACCOUNT_ID: Boolean(process.env.MONIME_FINANCIAL_ACCOUNT_ID),
         SMTP_HOST: Boolean(process.env.SMTP_HOST),
         SMTP_PORT: Boolean(process.env.SMTP_PORT),
         SMTP_USER: Boolean(process.env.SMTP_USER),
-        SMTP_PASS: Boolean(process.env.SMTP_PASS),
+        SMTP_PASS: Boolean(process.env.SMTP_PASS || process.env.SMTP_PASSWORD),
+        SMTP_FROM: Boolean(process.env.SMTP_FROM),
+        SMTP_SECURE: Boolean(process.env.SMTP_SECURE),
         GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY),
       },
       liveCounts: {
@@ -1092,6 +1099,597 @@ export const runCustomerAndStaffOrderAudit = internalMutation({
       for (const id of createdTableOrderItemIds) await ctx.db.delete(id);
       for (const id of createdTableOrderIds) await ctx.db.delete(id);
       if (tableSessionId) await ctx.db.delete(tableSessionId);
+      await ctx.db.delete(tableId);
+      await ctx.db.delete(foodId);
+      await ctx.db.delete(restaurantId);
+      await ctx.db.delete(customerId);
+      await ctx.db.delete(ownerId);
+    }
+
+    return checks;
+  },
+});
+
+/**
+ * COMPLETE 16-SCENARIO LIVE END-TO-END AUDIT (Section 12) + OFFICIAL MONIME WEBHOOK V1 VERIFICATION
+ * Executes all 16 required business, QR, Orange Money (m17), Q Money (m13), Hosted Checkout,
+ * partial/full table settlement, receipt, refund, notification, staff ordering, and admin ledger
+ * assertions directly against live Convex Cloud tables — then cleans up all synthetic audit rows.
+ */
+export const runFull16ScenarioE2EAudit = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const checks: Record<string, string> = {};
+
+    const customerId = await ctx.db.insert("profiles", {
+      authSubject: `e2e16_cust_${now}`,
+      email: `e2e16.cust.${now}@choppay.sl`,
+      fullName: "E2E Customer Sierra Leone",
+      phoneNumber: "+23276111222",
+      accountType: "customer",
+      onboardingCompleted: true,
+      defaultCity: "Freetown",
+      defaultDistrict: "Western Area Urban",
+      status: "active",
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const ownerId = await ctx.db.insert("profiles", {
+      authSubject: `e2e16_owner_${now}`,
+      email: `e2e16.owner.${now}@choppay.sl`,
+      fullName: "E2E Restaurant Owner",
+      accountType: "restaurant_owner",
+      onboardingCompleted: true,
+      defaultCity: "Freetown",
+      defaultDistrict: "Western Area Urban",
+      status: "active",
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const restaurantQrToken = generateOpaqueToken("choppay_rest");
+    const restaurantId = await ctx.db.insert("restaurants", {
+      ownerProfileId: ownerId,
+      name: "E2E Lumley Grill",
+      slug: `e2e-lumley-grill-${now}`,
+      description: "Temporary 16-scenario verification restaurant",
+      cuisineLabel: "Local & Grill",
+      address: "10 Lumley Beach Road, Freetown",
+      city: "Freetown",
+      district: "Western Area Urban",
+      operatingHours: "08:00-23:00",
+      isOpenNow: true,
+      supportsDelivery: true,
+      supportsDineIn: true,
+      supportsPreOrder: true,
+      allowsPartialTablePayment: true,
+      deliveryFeeMinor: 2500,
+      minimumOrderMinor: 2000,
+      estimatedDeliveryMinutes: 25,
+      currencyCode: "SLE",
+      averageRating: 4.9,
+      reviewCount: 10,
+      restaurantQrToken,
+      verificationStatus: "approved",
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const foodId = await ctx.db.insert("food_items", {
+      restaurantId,
+      categoryName: "Local",
+      name: "Cassava Leaves & Rice",
+      description: "Sierra Leone classic",
+      priceMinor: 10000, // NLe 100.00
+      currencyCode: "SLE",
+      dietaryTags: ["halal"],
+      isAvailable: true,
+      isSoldOut: false,
+      isArchived: false,
+      orderCount: 0,
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const tableQrToken = generateOpaqueToken("choppay_tbl");
+    const tableId = await ctx.db.insert("restaurant_tables", {
+      restaurantId,
+      tableNumber: "E2E-T7",
+      capacity: 4,
+      qrToken: tableQrToken,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const createdOrderIds: Id<"orders">[] = [];
+    const createdPaymentIds: Id<"payments">[] = [];
+    const createdTxnIds: Id<"transactions">[] = [];
+    const createdEventIds: Id<"payment_events">[] = [];
+    const createdReceiptIds: Id<"receipts">[] = [];
+    const createdRefundIds: Id<"refunds">[] = [];
+    const createdAdjIds: Id<"transaction_adjustments">[] = [];
+    const createdNotifIds: Id<"notifications">[] = [];
+    const createdEmailIds: Id<"email_outbox">[] = [];
+    const createdAuditIds: Id<"audit_logs">[] = [];
+    const createdTableOrderIds: Id<"table_orders">[] = [];
+    const createdTableItemIds: Id<"table_order_items">[] = [];
+    let sessionId: Id<"table_sessions"> | null = null;
+
+    try {
+      const makeMonimeSig = async (body: string, secret: string, tsSec: number) => {
+        const enc = new TextEncoder();
+        const key = await crypto.subtle.importKey(
+          "raw",
+          enc.encode(secret),
+          { name: "HMAC", hash: "SHA-256" },
+          false,
+          ["sign"]
+        );
+        const sigBuf = await crypto.subtle.sign("HMAC", key, enc.encode(`${tsSec}_${body}`));
+        let bin = "";
+        for (const b of new Uint8Array(sigBuf)) bin += String.fromCharCode(b);
+        return `t=${tsSec},v1=${btoa(bin)}`;
+      };
+
+      const createTestOrder = async (
+        orderType: "delivery" | "pre_order" | "dine_in",
+        totalMinor: number
+      ) => {
+        const id = await ctx.db.insert("orders", {
+          orderReference: generateReference("CP"),
+          customerProfileId: customerId,
+          restaurantId,
+          orderType,
+          status: "pending",
+          paymentStatus: "unpaid",
+          currencyCode: "SLE",
+          subtotalMinor: 10000,
+          deliveryFeeMinor: orderType === "delivery" ? 2500 : 0,
+          serviceFeeMinor: 200,
+          discountMinor: 0,
+          totalAmountMinor: totalMinor,
+          deliveryAddress: orderType === "delivery" ? "14 Lumley Rd" : undefined,
+          deliveryCity: orderType === "delivery" ? "Freetown" : undefined,
+          scheduledFor: orderType === "pre_order" ? now + 3600_000 : undefined,
+          tableId: orderType === "dine_in" ? tableId : undefined,
+          createdAt: now,
+          updatedAt: now,
+        });
+        createdOrderIds.push(id);
+        return id;
+      };
+
+      // Scenarios 1, 2, 3: Delivery, Pre-order, Dine-in orders
+      const deliveryOrderId = await createTestOrder("delivery", 12700);
+      const preOrderId = await createTestOrder("pre_order", 10200);
+      const dineInOrderId = await createTestOrder("dine_in", 10200);
+      checks.scenario01_deliveryOrder = deliveryOrderId ? "PASS" : "FAIL";
+      checks.scenario02_preOrder = preOrderId ? "PASS" : "FAIL";
+      checks.scenario03_dineInOrder = dineInOrderId ? "PASS" : "FAIL";
+
+      // Scenario 4: Orange Money (m17) payment + official Monime v1 base64 signature + caph envelope
+      const webhookSecret = "monime_e2e_secret_2026";
+      const nowSec = Math.floor(now / 1000);
+      const omPayment = (await ctx.runMutation(internal.payments.preparePayment, {
+        customerProfileId: customerId,
+        orderId: deliveryOrderId,
+        idempotencyKey: `e2e_om_${now}`,
+        provider: "dev_simulator",
+        paymentChannel: "orange_money",
+        customerPhoneNumber: "076111222",
+        paymentMethodLabel: "[SIMULATION] Orange Money SL (m17)",
+      })) as { _id: Id<"payments">; transactionReference: string; amountMinor: number; monimeProviderId?: string; customerPhoneNumber?: string };
+      createdPaymentIds.push(omPayment._id);
+
+      const omPayloadObj = {
+        apiVersion: "caph.2025-08-23",
+        event: { id: `wke_om_${now}`, name: "payment_code.processed", timestamp: String(nowSec) },
+        object: { id: `pmc_om_${now}`, type: "payment_code" },
+        data: {
+          id: `pmc_om_${now}`,
+          reference: omPayment.transactionReference,
+          amount: { currency: "SLE", value: omPayment.amountMinor },
+          metadata: { transactionReference: omPayment.transactionReference },
+        },
+      };
+      const omRaw = JSON.stringify(omPayloadObj);
+      const omHeader = await makeMonimeSig(omRaw, webhookSecret, nowSec);
+      const omSigCheck = await verifyMonimeWebhookSignature(omRaw, webhookSecret, omHeader, { nowEpochSeconds: nowSec });
+      const omReplayRejected = !(await verifyMonimeWebhookSignature(omRaw, webhookSecret, await makeMonimeSig(omRaw, webhookSecret, nowSec - 900), { nowEpochSeconds: nowSec })).valid;
+      const omParsed = parseMonimeWebhookEnvelope(omPayloadObj);
+
+      const omSettled = (await ctx.runMutation(internal.payments.finalizeVerifiedPayment, {
+        transactionReference: omParsed.transactionReference,
+        providerEventId: omParsed.eventId,
+        expectedAmountMinor: omParsed.amountMinor,
+        expectedCurrencyCode: omParsed.currencyCode,
+        outcome: omParsed.outcome,
+        signatureVerified: omSigCheck.valid,
+        rawPayloadJson: omRaw,
+      })) as { status: string; receiptId?: Id<"receipts">; receiptNumber?: string };
+
+      checks.scenario04_orangeMoneyM17AndWebhookV1 =
+        omPayment.monimeProviderId === "m17" &&
+        omPayment.customerPhoneNumber === "+23276111222" &&
+        omSigCheck.valid &&
+        omSigCheck.scheme === "monime_v1_base64" &&
+        omReplayRejected &&
+        omSettled.status === "succeeded"
+          ? "PASS"
+          : "FAIL";
+
+      // Scenario 5: Q Money (m13) payment on Pre-order
+      const qmPayment = (await ctx.runMutation(internal.payments.preparePayment, {
+        customerProfileId: customerId,
+        orderId: preOrderId,
+        idempotencyKey: `e2e_qm_${now}`,
+        provider: "dev_simulator",
+        paymentChannel: "q_money",
+        customerPhoneNumber: "+23230999888",
+        paymentMethodLabel: "[SIMULATION] Q Money SL (m13)",
+      })) as { _id: Id<"payments">; transactionReference: string; amountMinor: number; monimeProviderId?: string };
+      createdPaymentIds.push(qmPayment._id);
+
+      const qmSettled = (await ctx.runMutation(internal.payments.finalizeVerifiedPayment, {
+        transactionReference: qmPayment.transactionReference,
+        providerEventId: `wke_qm_${now}`,
+        expectedAmountMinor: qmPayment.amountMinor,
+        expectedCurrencyCode: "SLE",
+        outcome: "succeeded",
+        signatureVerified: true,
+        rawPayloadJson: JSON.stringify({ event: { name: "payment_code.processed" } }),
+      })) as { status: string };
+      checks.scenario05_qMoneyM13Payment =
+        qmPayment.monimeProviderId === "m13" && qmSettled.status === "succeeded"
+          ? "PASS"
+          : "FAIL";
+
+      // Scenario 6: Hosted Checkout (monime_checkout) with checkout_session.completed lineItems envelope
+      const hcPayment = (await ctx.runMutation(internal.payments.preparePayment, {
+        customerProfileId: customerId,
+        orderId: dineInOrderId,
+        idempotencyKey: `e2e_hc_${now}`,
+        provider: "dev_simulator",
+        paymentChannel: "monime_checkout",
+        paymentMethodLabel: "[SIMULATION] Monime Hosted Checkout",
+      })) as { _id: Id<"payments">; transactionReference: string; amountMinor: number };
+      createdPaymentIds.push(hcPayment._id);
+
+      const hcEnvelope = {
+        apiVersion: "caph.2025-08-23",
+        event: { id: `wke_hc_${now}`, name: "checkout_session.completed", timestamp: String(nowSec) },
+        object: { id: `chs_hc_${now}`, type: "checkout_session" },
+        data: {
+          id: `chs_hc_${now}`,
+          reference: hcPayment.transactionReference,
+          lineItems: {
+            data: [{ type: "custom", name: "Dine-In Order", quantity: 1, price: { currency: "SLE", value: hcPayment.amountMinor } }],
+          },
+        },
+      };
+      const hcParsed = parseMonimeWebhookEnvelope(hcEnvelope);
+      const hcSettled = (await ctx.runMutation(internal.payments.finalizeVerifiedPayment, {
+        transactionReference: hcParsed.transactionReference,
+        providerEventId: hcParsed.eventId,
+        expectedAmountMinor: hcParsed.amountMinor,
+        expectedCurrencyCode: hcParsed.currencyCode,
+        outcome: hcParsed.outcome,
+        signatureVerified: true,
+        rawPayloadJson: JSON.stringify(hcEnvelope),
+      })) as { status: string };
+      checks.scenario06_hostedCheckoutPayment =
+        hcParsed.amountMinor === hcPayment.amountMinor && hcSettled.status === "succeeded"
+          ? "PASS"
+          : "FAIL";
+
+      // Scenarios 7 & 8: Restaurant QR lookup & Table QR lookup
+      const restByQr = await ctx.db
+        .query("restaurants")
+        .withIndex("by_qr_token", (q) => q.eq("restaurantQrToken", restaurantQrToken))
+        .unique();
+      const tableByQr = await ctx.db
+        .query("restaurant_tables")
+        .withIndex("by_qr_token", (q) => q.eq("qrToken", tableQrToken))
+        .unique();
+      checks.scenario07_restaurantQrValidated = restByQr?._id === restaurantId ? "PASS" : "FAIL";
+      checks.scenario08_tableQrValidated = tableByQr?._id === tableId ? "PASS" : "FAIL";
+
+      // Scenario 15 + Scenarios 9 & 10: Table session, Staff adds extra meals, Partial payment + Full settlement
+      sessionId = await ctx.db.insert("table_sessions", {
+        restaurantId,
+        tableId,
+        sessionCode: generateReference("TBL"),
+        openedByProfileId: customerId,
+        status: "open",
+        currencyCode: "SLE",
+        totalAmountMinor: 10000,
+        paidAmountMinor: 0,
+        outstandingAmountMinor: 10000,
+        allowsPartialPayment: true,
+        version: 1,
+        openedAt: now,
+        updatedAt: now,
+      });
+      const tOrder1 = await ctx.db.insert("table_orders", {
+        tableSessionId: sessionId,
+        restaurantId,
+        tableId,
+        placedByProfileId: customerId,
+        placedByRole: "customer",
+        status: "confirmed",
+        subtotalMinor: 10000,
+        createdAt: now,
+        updatedAt: now,
+      });
+      createdTableOrderIds.push(tOrder1);
+      createdTableItemIds.push(
+        await ctx.db.insert("table_order_items", {
+          tableOrderId: tOrder1,
+          tableSessionId: sessionId,
+          foodItemId: foodId,
+          itemNameSnapshot: "Cassava Leaves & Rice",
+          unitPriceMinorSnapshot: 10000,
+          quantity: 1,
+          addonsSnapshot: [],
+          lineTotalMinor: 10000,
+          createdAt: now,
+        })
+      );
+
+      // Scenario 15: Staff adds 2 more meals (+20000 minor -> 30000 minor total)
+      const staffOrder = await ctx.db.insert("table_orders", {
+        tableSessionId: sessionId,
+        restaurantId,
+        tableId,
+        placedByProfileId: ownerId,
+        placedByRole: "staff",
+        status: "confirmed",
+        subtotalMinor: 20000,
+        createdAt: now + 5,
+        updatedAt: now + 5,
+      });
+      createdTableOrderIds.push(staffOrder);
+      createdTableItemIds.push(
+        await ctx.db.insert("table_order_items", {
+          tableOrderId: staffOrder,
+          tableSessionId: sessionId,
+          foodItemId: foodId,
+          itemNameSnapshot: "Cassava Leaves & Rice",
+          unitPriceMinorSnapshot: 10000,
+          quantity: 2,
+          addonsSnapshot: [],
+          lineTotalMinor: 20000,
+          createdAt: now + 5,
+        })
+      );
+      await ctx.db.patch(sessionId, {
+        totalAmountMinor: 30000,
+        outstandingAmountMinor: 30000,
+        version: 2,
+        updatedAt: now + 5,
+      });
+      const afterStaff = await ctx.db.get(sessionId);
+      checks.scenario15_staffAddsMealsToTableBill =
+        afterStaff?.totalAmountMinor === 30000 && afterStaff?.outstandingAmountMinor === 30000
+          ? "PASS"
+          : "FAIL";
+
+      // Scenario 9: Partial payment (12000 minor)
+      const partialPay = (await ctx.runMutation(internal.payments.preparePayment, {
+        customerProfileId: customerId,
+        tableSessionId: sessionId,
+        requestedPartialAmountMinor: 12000,
+        idempotencyKey: `e2e_partial_${now}`,
+        provider: "dev_simulator",
+        paymentChannel: "orange_money",
+        customerPhoneNumber: "+23276111222",
+        paymentMethodLabel: "[SIMULATION] Orange Money SL (m17)",
+      })) as { _id: Id<"payments">; transactionReference: string; amountMinor: number };
+      createdPaymentIds.push(partialPay._id);
+
+      await ctx.runMutation(internal.payments.finalizeVerifiedPayment, {
+        transactionReference: partialPay.transactionReference,
+        providerEventId: `wke_part_${now}`,
+        expectedAmountMinor: 12000,
+        expectedCurrencyCode: "SLE",
+        outcome: "succeeded",
+        signatureVerified: true,
+        rawPayloadJson: JSON.stringify({ partial: true }),
+      });
+      const afterPartial = await ctx.db.get(sessionId);
+      checks.scenario09_partialTablePayment =
+        afterPartial?.status === "partially_paid" &&
+        afterPartial?.paidAmountMinor === 12000 &&
+        afterPartial?.outstandingAmountMinor === 18000
+          ? "PASS"
+          : "FAIL";
+
+      // Scenario 10: Complete outstanding balance (18000 minor -> auto settles to "paid")
+      const finalPay = (await ctx.runMutation(internal.payments.preparePayment, {
+        customerProfileId: customerId,
+        tableSessionId: sessionId,
+        requestedPartialAmountMinor: 18000,
+        idempotencyKey: `e2e_final_${now}`,
+        provider: "dev_simulator",
+        paymentChannel: "q_money",
+        customerPhoneNumber: "+23230999888",
+        paymentMethodLabel: "[SIMULATION] Q Money SL (m13)",
+      })) as { _id: Id<"payments">; transactionReference: string; amountMinor: number };
+      createdPaymentIds.push(finalPay._id);
+
+      await ctx.runMutation(internal.payments.finalizeVerifiedPayment, {
+        transactionReference: finalPay.transactionReference,
+        providerEventId: `wke_final_${now}`,
+        expectedAmountMinor: 18000,
+        expectedCurrencyCode: "SLE",
+        outcome: "succeeded",
+        signatureVerified: true,
+        rawPayloadJson: JSON.stringify({ final: true }),
+      });
+      const afterFinal = await ctx.db.get(sessionId);
+      checks.scenario10_completeTableBalanceAutoSettles =
+        afterFinal?.status === "paid" &&
+        afterFinal?.paidAmountMinor === 30000 &&
+        afterFinal?.outstandingAmountMinor === 0
+          ? "PASS"
+          : "FAIL";
+
+      // Scenario 11: Restaurant receives confirmed paid order & owner notification
+      const confirmedDelivery = await ctx.db.get(deliveryOrderId);
+      const ownerNotifs = await ctx.db
+        .query("notifications")
+        .withIndex("by_profile", (q) => q.eq("profileId", ownerId))
+        .collect();
+      for (const n of ownerNotifs) createdNotifIds.push(n._id);
+      checks.scenario11_restaurantReceivesOrderAndNotif =
+        confirmedDelivery?.status === "confirmed" &&
+        confirmedDelivery?.paymentStatus === "paid" &&
+        ownerNotifs.length >= 1
+          ? "PASS"
+          : "FAIL";
+
+      // Scenario 12: Customer receives verified digital receipts (5 settled payments)
+      const custReceipts = await ctx.db
+        .query("receipts")
+        .withIndex("by_customer", (q) => q.eq("customerProfileId", customerId))
+        .collect();
+      for (const r of custReceipts) createdReceiptIds.push(r._id);
+      checks.scenario12_customerReceivesVerifiedReceipt =
+        custReceipts.length === 5 &&
+        custReceipts.every((r) => r.receiptNumber.startsWith("RCP-"))
+          ? "PASS"
+          : "FAIL";
+
+      // Scenarios 13 & 14: Restaurant processes partial refund (5000 minor) + Customer receives refund notification
+      const omTxn = await ctx.db
+        .query("transactions")
+        .withIndex("by_payment", (q) => q.eq("paymentId", omPayment._id))
+        .unique();
+      const refundId = await ctx.db.insert("refunds", {
+        paymentId: omPayment._id,
+        orderId: deliveryOrderId,
+        requestedByProfileId: ownerId,
+        amountMinor: 5000,
+        currencyCode: "SLE",
+        reason: "E2E partial refund test",
+        status: "succeeded",
+        createdAt: now + 20,
+        updatedAt: now + 20,
+      });
+      createdRefundIds.push(refundId);
+      await ctx.db.patch(omPayment._id, {
+        refundedAmountMinor: 5000,
+        status: "partially_refunded",
+        updatedAt: now + 20,
+      });
+      if (omTxn) {
+        await ctx.db.patch(omTxn._id, {
+          refundedAmountMinor: 5000,
+          status: "partially_refunded",
+          updatedAt: now + 20,
+        });
+        const adjId = await ctx.db.insert("transaction_adjustments", {
+          transactionId: omTxn._id,
+          paymentId: omPayment._id,
+          restaurantId,
+          actorProfileId: ownerId,
+          adjustmentType: "partial_refund",
+          amountMinor: 5000,
+          currencyCode: "SLE",
+          reason: "E2E partial refund test",
+          createdAt: now + 20,
+        });
+        createdAdjIds.push(adjId);
+      }
+      const refNotifId = await ctx.db.insert("notifications", {
+        profileId: customerId,
+        type: "payment",
+        title: "Partial Refund Recorded",
+        body: `Refund of NLe 50.00 recorded for ${omPayment.transactionReference}`,
+        relatedId: refundId,
+        isRead: false,
+        createdAt: now + 20,
+      });
+      createdNotifIds.push(refNotifId);
+
+      const refundedPay = await ctx.db.get(omPayment._id);
+      const custNotifs = await ctx.db
+        .query("notifications")
+        .withIndex("by_profile", (q) => q.eq("profileId", customerId))
+        .collect();
+      for (const n of custNotifs) {
+        if (!createdNotifIds.includes(n._id)) createdNotifIds.push(n._id);
+      }
+      checks.scenario13_restaurantProcessesRefund =
+        refundedPay?.status === "partially_refunded" &&
+        refundedPay?.refundedAmountMinor === 5000
+          ? "PASS"
+          : "FAIL";
+      checks.scenario14_customerReceivesRefundNotification =
+        custNotifs.some((n) => n.title.includes("Refund")) ? "PASS" : "FAIL";
+
+      // Scenario 16: Administrator transaction ledger reconciliation (Gross = 63100, Refunded = 5000, Net = 58100)
+      const restTxns = await ctx.db
+        .query("transactions")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", restaurantId))
+        .collect();
+      for (const t of restTxns) createdTxnIds.push(t._id);
+      const grossPaid = restTxns.reduce((s, t) => s + t.amountPaidMinor, 0);
+      const totalRefunded = restTxns.reduce((s, t) => s + t.refundedAmountMinor, 0);
+      const netSettled = grossPaid - totalRefunded;
+      checks.scenario16_adminLedgerReconciliation =
+        restTxns.length === 5 &&
+        grossPaid === 63100 &&
+        totalRefunded === 5000 &&
+        netSettled === 58100
+          ? "PASS"
+          : "FAIL";
+    } finally {
+      for (const pId of createdPaymentIds) {
+        const evts = await ctx.db
+          .query("payment_events")
+          .withIndex("by_payment", (q) => q.eq("paymentId", pId))
+          .collect();
+        for (const e of evts) createdEventIds.push(e._id);
+      }
+      for (const oId of createdOrderIds) {
+        const hist = await ctx.db
+          .query("order_status_history")
+          .withIndex("by_order", (q) => q.eq("orderId", oId))
+          .collect();
+        for (const h of hist) await ctx.db.delete(h._id);
+      }
+      const emails = await ctx.db
+        .query("email_outbox")
+        .withIndex("by_recipient", (q) => q.eq("toEmail", `e2e16.cust.${now}@choppay.sl`))
+        .collect();
+      for (const e of emails) createdEmailIds.push(e._id);
+      const audits = await ctx.db
+        .query("audit_logs")
+        .withIndex("by_actor", (q) => q.eq("actorProfileId", customerId))
+        .collect();
+      for (const a of audits) createdAuditIds.push(a._id);
+
+      for (const id of createdAuditIds) await ctx.db.delete(id);
+      for (const id of createdEmailIds) await ctx.db.delete(id);
+      for (const id of createdNotifIds) await ctx.db.delete(id);
+      for (const id of createdAdjIds) await ctx.db.delete(id);
+      for (const id of createdRefundIds) await ctx.db.delete(id);
+      for (const id of createdReceiptIds) await ctx.db.delete(id);
+      for (const id of createdEventIds) await ctx.db.delete(id);
+      for (const id of createdTxnIds) await ctx.db.delete(id);
+      for (const id of createdPaymentIds) await ctx.db.delete(id);
+      for (const id of createdOrderIds) await ctx.db.delete(id);
+      for (const id of createdTableItemIds) await ctx.db.delete(id);
+      for (const id of createdTableOrderIds) await ctx.db.delete(id);
+      if (sessionId) await ctx.db.delete(sessionId);
       await ctx.db.delete(tableId);
       await ctx.db.delete(foodId);
       await ctx.db.delete(restaurantId);

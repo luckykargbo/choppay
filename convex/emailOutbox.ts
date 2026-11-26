@@ -14,6 +14,7 @@ export const EMAIL_TEMPLATE_UNION = v.union(
   v.literal("payment_receipt"),
   v.literal("refund_notification"),
   v.literal("restaurant_onboarding"),
+  v.literal("restaurant_approval"),
   v.literal("staff_invitation"),
   v.literal("account_alert")
 );
@@ -159,17 +160,18 @@ export const getSmtpConfigStatusForAdmin = query({
   args: {},
   handler: async (ctx) => {
     await requireAdmin(ctx);
+    const hasPass = Boolean(process.env.SMTP_PASS || process.env.SMTP_PASSWORD);
     return {
       configured: Boolean(
         process.env.SMTP_HOST &&
           process.env.SMTP_PORT &&
           process.env.SMTP_USER &&
-          process.env.SMTP_PASS
+          hasPass
       ),
       hasHost: Boolean(process.env.SMTP_HOST),
       hasPort: Boolean(process.env.SMTP_PORT),
       hasUser: Boolean(process.env.SMTP_USER),
-      hasPass: Boolean(process.env.SMTP_PASS),
+      hasPass,
       hasFrom: Boolean(process.env.SMTP_FROM),
     };
   },

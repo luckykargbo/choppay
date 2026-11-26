@@ -441,6 +441,7 @@ export default defineSchema({
     .index("by_customer", ["customerProfileId"])
     .index("by_restaurant", ["restaurantId"])
     .index("by_restaurant_and_status", ["restaurantId", "status"])
+    .index("by_status", ["status"])
     .index("by_table_session", ["tableSessionId"]),
 
   // 19. Order items (immutable price snapshot at purchase time)
@@ -557,7 +558,9 @@ export default defineSchema({
     providerRefundId: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index("by_payment", ["paymentId"]),
+  })
+    .index("by_payment", ["paymentId"])
+    .index("by_status", ["status"]),
 
   // 24. Immutable digital receipts generated only after backend payment verification
   receipts: defineTable({
@@ -781,6 +784,8 @@ export default defineSchema({
     .index("by_payment_reference", ["paymentReference"])
     .index("by_restaurant", ["restaurantId"])
     .index("by_customer", ["customerProfileId"])
+    .index("by_order", ["orderId"])
+    .index("by_table_session", ["tableSessionId"])
     .index("by_status", ["status"]),
 
   // 36. Immutable Financial Adjustments (Refunds, Reconciliations — never silently mutate settled records)
@@ -818,6 +823,7 @@ export default defineSchema({
       v.literal("payment_receipt"),
       v.literal("refund_notification"),
       v.literal("restaurant_onboarding"),
+      v.literal("restaurant_approval"),
       v.literal("staff_invitation"),
       v.literal("account_alert")
     ),

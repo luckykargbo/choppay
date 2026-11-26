@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import {
   action,
+  internalAction,
   internalMutation,
   internalQuery,
   mutation,
@@ -635,6 +636,23 @@ export const finalizeVerifiedPayment = internalMutation({
       createdAt: now,
     });
 
+    // Notify restaurant owner in real time when a verified payment settles an order/table bill
+    if (restaurant) {
+      await ctx.db.insert("notifications", {
+        profileId: restaurant.ownerProfileId,
+        type: "order",
+        title: payment.isSimulated
+          ? "[SIMULATION] Paid Order Received"
+          : "Paid Order Received",
+        body: `Verified payment ${payment.transactionReference} of NLe ${(
+          payment.amountMinor / 100
+        ).toFixed(2)} received from ${customer?.fullName ?? "Customer"}.`,
+        relatedId: payment.orderId ?? payment.tableSessionId ?? payment._id,
+        isRead: false,
+        createdAt: now,
+      });
+    }
+
     if (customer?.email) {
       await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
         dedupeKey: `receipt_${receiptNumber}`,
@@ -741,6 +759,18 @@ export const getPaymentByReferenceInternal = internalQuery({
   },
 });
 
+export const getPaymentByProviderSessionInternal = internalQuery({
+  args: { providerSessionId: v.string() },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("payments")
+      .withIndex("by_provider_session", (q) =>
+        q.eq("providerSessionId", args.providerSessionId)
+      )
+      .first();
+  },
+});
+
 /**
  * Initiates a payment via:
  * 1. Monime Payment Codes API (`/v1/payment-codes`) for Orange Money (`m17`) or Q Money (`m13`)
@@ -838,6 +868,7 @@ export const initiatePayment = action({
         body: JSON.stringify({
           name: `ChopPay ${payment.transactionReference}`,
           mode: "one_time",
+          enable: true,
           amount: {
             currency: payment.currencyCode,
             value: payment.amountMinor,
@@ -911,6 +942,7 @@ export const initiatePayment = action({
       },
       body: JSON.stringify({
         name: `ChopPay Payment ${payment.transactionReference}`,
+        reference: payment.transactionReference,
         successUrl:
           args.successReturnUrl ?? "https://choppay.sl/payments/success",
         cancelUrl: args.cancelReturnUrl ?? "https://choppay.sl/payments/cancel",
@@ -1052,13 +1084,25 @@ export const verifyMonimePaymentStatus = action({
     }
 
     if (outcome !== "pending") {
+      // Extract authoritative amount & currency from Monime response when present
+      let verifiedAmountMinor = payment.amountMinor;
+      let verifiedCurrencyCode = payment.currencyCode;
+      const rawAmount = (obj as Record<string, unknown>).amount;
+      if (typeof rawAmount === "object" && rawAmount !== null) {
+        const a = rawAmount as Record<string, unknown>;
+        if (typeof a.value === "number") verifiedAmountMinor = a.value;
+        if (typeof a.currency === "string") {
+          verifiedCurrencyCode = a.currency.toUpperCase();
+        }
+      }
+
       const settlement = await ctx.runMutation(
         internal.payments.finalizeVerifiedPayment,
         {
           transactionReference: payment.transactionReference,
           providerEventId: `poll_${payment.providerSessionId}_${outcome}`,
-          expectedAmountMinor: payment.amountMinor,
-          expectedCurrencyCode: payment.currencyCode,
+          expectedAmountMinor: verifiedAmountMinor,
+          expectedCurrencyCode: verifiedCurrencyCode,
           outcome,
           signatureVerified: true,
           rawPayloadJson: rawText,
@@ -1170,6 +1214,18 @@ export const issueRefund = mutation({
     }
 
     const customer = await ctx.db.get(payment.customerProfileId);
+
+    // Real-time in-app refund notification for the customer
+    await ctx.db.insert("notifications", {
+      profileId: payment.customerProfileId,
+      type: "payment",
+      title: isFullRefund ? "Full Refund Recorded" : "Partial Refund Recorded",
+      body: `A refund of NLe ${(args.refundAmountMinor / 100).toFixed(2)} for reference ${payment.transactionReference} was recorded (${args.reason.trim()}).`,
+      relatedId: refundId,
+      isRead: false,
+      createdAt: now,
+    });
+
     if (customer?.email) {
       await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
         dedupeKey: `refund_${refundId}`,
@@ -1179,6 +1235,21 @@ export const issueRefund = mutation({
         textBody: `A refund of NLe ${(args.refundAmountMinor / 100).toFixed(2)} for reference ${payment.transactionReference} has been recorded (${args.reason.trim()}).`,
         htmlBody: `<p>A refund of <strong>NLe ${(args.refundAmountMinor / 100).toFixed(2)}</strong> for reference <strong>${payment.transactionReference}</strong> has been recorded.</p><p>Reason: ${args.reason.trim()}</p>`,
       });
+    }
+
+    // For live Monime MoMo payments, schedule outbound Monime Payout (/v1/payouts) if financial account is configured
+    if (!payment.isSimulated && payment.provider === "monime") {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.payments.dispatchMonimeRefundPayout,
+        {
+          refundId,
+          paymentId: payment._id,
+          amountMinor: args.refundAmountMinor,
+          currencyCode: payment.currencyCode,
+          reason: args.reason.trim(),
+        }
+      );
     }
 
     await writeAuditLog(ctx, {
@@ -1194,6 +1265,120 @@ export const issueRefund = mutation({
     });
 
     return { refundId, status: nextStatus, refundedTotalMinor: newRefundedTotal };
+  },
+});
+
+export const getPaymentByIdInternal = internalQuery({
+  args: { paymentId: v.id("payments") },
+  handler: async (ctx, args) => {
+    return await ctx.db.get(args.paymentId);
+  },
+});
+
+export const markRefundPayoutResult = internalMutation({
+  args: {
+    refundId: v.id("refunds"),
+    status: v.union(v.literal("pending"), v.literal("succeeded"), v.literal("failed")),
+    providerRefundId: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.refundId, {
+      status: args.status,
+      providerRefundId: args.providerRefundId,
+      updatedAt: Date.now(),
+    });
+  },
+});
+
+/**
+ * Outbound Monime Payouts API (/v1/payouts) refund disbursement for live MoMo refunds.
+ * Per docs.monime.io, outbound refunds back to Orange Money (m17) or Q Money (m13) use POST /v1/payouts.
+ * If MONIME_FINANCIAL_ACCOUNT_ID or customer wallet details are unavailable, keeps status="pending"
+ * for manual merchant payout reconciliation (never fabricates payout completion).
+ */
+export const dispatchMonimeRefundPayout = internalAction({
+  args: {
+    refundId: v.id("refunds"),
+    paymentId: v.id("payments"),
+    amountMinor: v.number(),
+    currencyCode: v.string(),
+    reason: v.string(),
+  },
+  handler: async (ctx, args): Promise<{ dispatched: boolean; status: string }> => {
+    const monimeToken = process.env.MONIME_ACCESS_TOKEN;
+    const monimeSpaceId = process.env.MONIME_SPACE_ID;
+    const financialAccountId = process.env.MONIME_FINANCIAL_ACCOUNT_ID;
+    if (!monimeToken || !monimeSpaceId || !financialAccountId) {
+      return { dispatched: false, status: "pending_manual_reconciliation" };
+    }
+
+    const payment = await ctx.runQuery(internal.payments.getPaymentByIdInternal, {
+      paymentId: args.paymentId,
+    });
+    if (
+      !payment ||
+      !payment.customerPhoneNumber ||
+      !payment.monimeProviderId
+    ) {
+      return { dispatched: false, status: "pending_manual_reconciliation" };
+    }
+
+    const response = await fetch("https://api.monime.io/v1/payouts", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${monimeToken}`,
+        "Monime-Space-Id": monimeSpaceId,
+        "Idempotency-Key": `refund_${args.refundId}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        amount: {
+          currency: args.currencyCode,
+          value: args.amountMinor,
+        },
+        source: {
+          financialAccountId,
+        },
+        destination: {
+          type: "momo",
+          providerId: payment.monimeProviderId,
+          accountNumber: payment.customerPhoneNumber,
+        },
+        metadata: {
+          refundId: args.refundId,
+          transactionReference: payment.transactionReference,
+          reason: args.reason,
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      await ctx.runMutation(internal.payments.markRefundPayoutResult, {
+        refundId: args.refundId,
+        status: "failed",
+      });
+      return { dispatched: false, status: "failed" };
+    }
+
+    const body = (await response.json()) as {
+      result?: { id?: string; status?: string };
+      id?: string;
+    };
+    const payoutId = body.result?.id ?? body.id;
+    const rawStatus = String(body.result?.status ?? "pending").toLowerCase();
+    const mappedStatus =
+      rawStatus === "completed" || rawStatus === "succeeded"
+        ? "succeeded"
+        : rawStatus === "failed"
+        ? "failed"
+        : "pending";
+
+    await ctx.runMutation(internal.payments.markRefundPayoutResult, {
+      refundId: args.refundId,
+      status: mappedStatus,
+      providerRefundId: payoutId,
+    });
+    return { dispatched: true, status: mappedStatus };
   },
 });
 

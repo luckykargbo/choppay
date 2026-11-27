@@ -163,7 +163,7 @@ export const createOrderFromCart = mutation({
       (args.orderType === "pre_order" && Boolean(args.deliveryAddress?.trim()))
         ? restaurant.deliveryFeeMinor
         : 0;
-    const serviceFeeMinor = Math.round(subtotalMinor * 0.02); // 2% transparent platform fee in integer minor units
+    const serviceFeeMinor = Math.round(subtotalMinor * 0.015); // 1.5% transparent ChopPay platform fee in integer minor units
 
     // Optional promotion validation
     let discountMinor = 0;

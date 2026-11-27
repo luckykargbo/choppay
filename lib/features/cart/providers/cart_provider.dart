@@ -19,7 +19,7 @@ class CartState {
   bool get isEmpty => items.isEmpty;
   int get totalItemCount => items.fold(0, (sum, i) => sum + i.quantity);
   int get subtotalMinor => items.fold(0, (sum, i) => sum + i.lineTotalMinor);
-  int get serviceFeeMinor => (subtotalMinor * 2) ~/ 100; // 2% in integer minor units
+  int get serviceFeeMinor => ((subtotalMinor * 15) + 500) ~/ 1000; // 1.5% rounded in exact integer minor units
 
   int get maxLeadTimeHours => items.fold<int>(
         0,

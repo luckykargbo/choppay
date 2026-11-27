@@ -353,7 +353,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                 _Row('Items (${cart.totalItemCount})',
                     AppConstants.formatMoney(cart.subtotalMinor)),
                 const SizedBox(height: 6),
-                _Row('Platform Escrow Fee (2%)',
+                _Row('ChopPay Service Fee (1.5%)',
                     AppConstants.formatMoney(cart.serviceFeeMinor)),
                 if (showDeliveryFields) ...[
                   const SizedBox(height: 6),

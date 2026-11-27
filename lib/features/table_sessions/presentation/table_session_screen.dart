@@ -365,12 +365,23 @@ class _TableSessionScreenState extends ConsumerState<TableSessionScreen> {
                         ),
                       ),
                       const Divider(height: 20),
+                      if (activeSession!.serviceFeeMinor > 0) ...[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('ChopPay Service Fee (1.5%)'),
+                            Text(AppConstants.formatMoney(
+                                activeSession.serviceFeeMinor)),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                      ],
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           const Text('Paid So Far'),
                           Text(AppConstants.formatMoney(
-                              activeSession!.paidAmountMinor)),
+                              activeSession.paidAmountMinor)),
                         ],
                       ),
                       const SizedBox(height: 4),

@@ -142,7 +142,7 @@ class CartScreen extends ConsumerWidget {
                     children: [
                       _SummaryRow('Subtotal', AppConstants.formatMoney(cart.subtotalMinor)),
                       const SizedBox(height: 8),
-                      _SummaryRow('Platform Fee (2%)',
+                      _SummaryRow('ChopPay Service Fee (1.5%)',
                           AppConstants.formatMoney(cart.serviceFeeMinor)),
                       const SizedBox(height: 8),
                       _SummaryRow(

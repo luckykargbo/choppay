@@ -300,6 +300,8 @@ export default defineSchema({
       v.literal("cancelled")
     ),
     currencyCode: v.string(),
+    subtotalAmountMinor: v.optional(v.number()),
+    serviceFeeMinor: v.optional(v.number()), // 1.5% ChopPay platform service fee
     totalAmountMinor: v.number(),
     paidAmountMinor: v.number(),
     outstandingAmountMinor: v.number(),

@@ -437,10 +437,17 @@ export const addTableOrder = mutation({
       });
     }
 
-    const newTotal = session.totalAmountMinor + orderSubtotalMinor;
+    const currentSubtotal =
+      session.subtotalAmountMinor ??
+      Math.max(0, session.totalAmountMinor - (session.serviceFeeMinor ?? 0));
+    const newSubtotal = currentSubtotal + orderSubtotalMinor;
+    const newServiceFee = Math.round(newSubtotal * 0.015); // 1.5% ChopPay platform fee on all table QR bills
+    const newTotal = newSubtotal + newServiceFee;
     const newOutstanding = Math.max(0, newTotal - session.paidAmountMinor);
 
     await ctx.db.patch(session._id, {
+      subtotalAmountMinor: newSubtotal,
+      serviceFeeMinor: newServiceFee,
       totalAmountMinor: newTotal,
       outstandingAmountMinor: newOutstanding,
       status: session.paidAmountMinor > 0 ? "partially_paid" : "open",

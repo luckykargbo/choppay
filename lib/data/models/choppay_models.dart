@@ -384,6 +384,8 @@ class TableSessionModel {
     required this.tableId,
     required this.sessionCode,
     required this.status,
+    this.subtotalAmountMinor = 0,
+    this.serviceFeeMinor = 0,
     required this.totalAmountMinor,
     required this.paidAmountMinor,
     required this.outstandingAmountMinor,
@@ -396,6 +398,8 @@ class TableSessionModel {
   final String tableId;
   final String sessionCode;
   final String status;
+  final int subtotalAmountMinor;
+  final int serviceFeeMinor;
   final int totalAmountMinor;
   final int paidAmountMinor;
   final int outstandingAmountMinor;
@@ -406,13 +410,18 @@ class TableSessionModel {
     Map<String, dynamic> json, {
     List<Map<String, dynamic>> items = const [],
   }) {
+    final total = (json['totalAmountMinor'] as num?)?.toInt() ?? 0;
+    final fee = (json['serviceFeeMinor'] as num?)?.toInt() ?? 0;
     return TableSessionModel(
       id: (json['_id'] ?? json['id'] ?? '').toString(),
       restaurantId: (json['restaurantId'] ?? '').toString(),
       tableId: (json['tableId'] ?? '').toString(),
       sessionCode: (json['sessionCode'] ?? '').toString(),
       status: (json['status'] ?? 'open').toString(),
-      totalAmountMinor: (json['totalAmountMinor'] as num?)?.toInt() ?? 0,
+      subtotalAmountMinor:
+          (json['subtotalAmountMinor'] as num?)?.toInt() ?? (total - fee),
+      serviceFeeMinor: fee,
+      totalAmountMinor: total,
       paidAmountMinor: (json['paidAmountMinor'] as num?)?.toInt() ?? 0,
       outstandingAmountMinor: (json['outstandingAmountMinor'] as num?)?.toInt() ?? 0,
       allowsPartialPayment: json['allowsPartialPayment'] != false,

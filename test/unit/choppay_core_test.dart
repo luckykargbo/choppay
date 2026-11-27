@@ -45,7 +45,7 @@ void main() {
       cart = CartNotifier(repo);
     });
 
-    test('computes subtotal, 2% platform fee, and delivery vs dine-in totals in integers', () async {
+    test('computes subtotal, 1.5% ChopPay platform fee, and delivery vs dine-in totals in integers', () async {
       final added = await cart.addItem(
         restaurantId: 'rest_a',
         restaurantName: 'Mama Salone Kitchen',
@@ -55,9 +55,9 @@ void main() {
       );
       expect(added, isTrue);
       expect(cart.state.subtotalMinor, 20000); // NLe 200.00
-      expect(cart.state.serviceFeeMinor, 400); // 2% = NLe 4.00
-      expect(cart.state.totalMinor(orderType: 'delivery'), 22900); // + NLe 25.00
-      expect(cart.state.totalMinor(orderType: 'dine_in'), 20400); // no delivery charge
+      expect(cart.state.serviceFeeMinor, 300); // 1.5% = NLe 3.00
+      expect(cart.state.totalMinor(orderType: 'delivery'), 22800); // + NLe 25.00
+      expect(cart.state.totalMinor(orderType: 'dine_in'), 20300); // no delivery charge
     });
 
     test('never silently combines different restaurants in one cart', () async {

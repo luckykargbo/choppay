@@ -868,8 +868,8 @@ export const runCustomerAndStaffOrderAudit = internalMutation({
       // 1. Delivery Order + Price Snapshotting
       const deliverySubtotal = 9000 * 2; // NLe 180.00
       const deliveryFee = 2500; // NLe 25.00
-      const serviceFee = Math.round(deliverySubtotal * 0.02); // NLe 3.60 (360 minor)
-      const deliveryTotal = deliverySubtotal + deliveryFee + serviceFee; // 20860 minor
+      const serviceFee = Math.round(deliverySubtotal * 0.015); // 1.5% ChopPay fee: NLe 2.70 (270 minor)
+      const deliveryTotal = deliverySubtotal + deliveryFee + serviceFee; // 20770 minor
 
       const deliveryOrderId = await ctx.db.insert("orders", {
         orderReference: generateReference("CP"),
@@ -1915,9 +1915,9 @@ export const runEscrowAndPreOrderAudit = internalMutation({
         currencyCode: "SLE",
         subtotalMinor: 50000, // NLe 500.00 catering pot
         deliveryFeeMinor: 3000,
-        serviceFeeMinor: 1000, // 2% platform commission
+        serviceFeeMinor: 750, // 1.5% ChopPay platform commission on NLe 500.00
         discountMinor: 0,
-        totalAmountMinor: 54000,
+        totalAmountMinor: 53750,
         deliveryAddress: "15 Hill Station, Freetown",
         deliveryCity: "Freetown",
         scheduledFor: now + threeDaysMs,
@@ -1938,7 +1938,7 @@ export const runEscrowAndPreOrderAudit = internalMutation({
         customerPhoneNumber: "+23276123456",
         isSimulated: true,
         paymentMethodLabel: "[SIMULATION] Orange Money SL (m17)",
-        amountMinor: 54000,
+        amountMinor: 53750,
         refundedAmountMinor: 0,
         currencyCode: "SLE",
         status: "succeeded",
@@ -1962,7 +1962,7 @@ export const runEscrowAndPreOrderAudit = internalMutation({
         /^\d{6}$/.test(createdEscrow.deliveryConfirmationCode) &&
         escrowRow?.status === "held" &&
         escrowRow?.merchantNetMinor === 53000 &&
-        escrowRow?.platformFeeMinor === 1000 &&
+        escrowRow?.platformFeeMinor === 750 &&
         walletAfterHold?.heldEscrowMinor === 53000 &&
         walletAfterHold?.availableBalanceMinor === 0
           ? "PASS"

@@ -969,4 +969,30 @@ export default defineSchema({
   })
     .index("by_restaurant", ["restaurantId"])
     .index("by_status", ["status"]),
+
+  // 42. Dedicated Web Admin Credential Accounts (PBKDF2-SHA256 salted hashes; web-only)
+  admin_web_accounts: defineTable({
+    username: v.string(), // normalized lowercase
+    displayName: v.string(),
+    passwordSalt: v.string(), // 16-byte random hex salt
+    passwordHash: v.string(), // PBKDF2-SHA256 100,000-iteration hex hash
+    failedAttempts: v.number(),
+    lockedUntil: v.optional(v.number()),
+    isActive: v.boolean(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_username", ["username"]),
+
+  // 43. Dedicated Web Admin HttpOnly Cookie Sessions (SHA-256 hashed opaque tokens)
+  admin_web_sessions: defineTable({
+    tokenHash: v.string(),
+    accountId: v.id("admin_web_accounts"),
+    username: v.string(),
+    displayName: v.string(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    revokedAt: v.optional(v.number()),
+  })
+    .index("by_token_hash", ["tokenHash"])
+    .index("by_account", ["accountId"]),
 });

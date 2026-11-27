@@ -1,38 +1,30 @@
 /**
- * ChopPay Sierra Leone — Dedicated Web Admin Panel HTML Generator
- * Served directly from Convex HTTP Actions (`GET /admin`).
+ * ChopPay Sierra Leone — Dedicated Web Admin Panel (Username & Password Auth)
+ * Served directly from Convex Cloud (`GET /admin`).
  *
  * SECURITY:
- * - Embeds ONLY public non-secret values (Google Web Client ID & Convex Cloud URL).
- * - Authenticates via official Google Identity Services (OIDC JWT).
- * - Every data query & mutation executes server-side `requireAdmin(ctx)` on Convex.
+ * - Zero Google OAuth dependency on Web Admin (eliminates origin_mismatch blocks).
+ * - Authenticates via PBKDF2-SHA256 salted credentials + HttpOnly; Secure; SameSite=Strict cookies.
+ * - Brute-force lockout (5 attempts / 15 min) + instant Change Password inside the panel.
+ * - Zero secrets embedded in HTML or client JavaScript.
  */
-export function renderChopPayAdminPortalHtml(params: {
-  googleClientId: string;
-  convexCloudUrl: string;
-}): string {
-  const safeClientId = params.googleClientId.replace(/[^a-zA-Z0-9._-]/g, "");
-  const safeConvexUrl = params.convexCloudUrl
-    .replace(/\/+$/, "")
-    .replace(/[^a-zA-Z0-9:/.?&=%_-]/g, "");
-
+export function renderChopPayAdminPortalHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ChopPay Sierra Leone — Administrator Web Panel</title>
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
     :root {
       --green: #1EB53A;
       --dark-green: #086B32;
       --soft-green: #EAF6ED;
-      --bg: #F6FAF7;
+      --bg: #F5FAF6;
       --card: #FFFFFF;
-      --border: #E2ECE4;
-      --text: #16241B;
-      --muted: #5A6B60;
+      --border: #E0ECE2;
+      --text: #15241A;
+      --muted: #586B5E;
       --danger: #C62828;
       --danger-bg: #FDECEC;
       --warn: #B26A00;
@@ -59,46 +51,56 @@ export function renderChopPayAdminPortalHtml(params: {
     }
     .brand { display: flex; align-items: center; gap: 12px; }
     .logo-mark {
-      width: 38px; height: 38px; border-radius: 12px;
+      width: 40px; height: 40px; border-radius: 12px;
       background: linear-gradient(135deg, var(--green), var(--dark-green));
-      color: #fff; font-weight: 900; font-size: 18px;
+      color: #fff; font-weight: 900; font-size: 20px;
       display: grid; place-items: center;
     }
     .brand h1 { margin: 0; font-size: 18px; color: var(--dark-green); }
     .brand span { font-size: 12px; color: var(--muted); display: block; }
-    .container { max-width: 1220px; margin: 0 auto; padding: 24px 20px 60px; }
+    .container { max-width: 1240px; margin: 0 auto; padding: 24px 20px 64px; }
     .login-card {
-      max-width: 460px; margin: 64px auto; background: var(--card);
+      max-width: 430px; margin: 56px auto; background: var(--card);
       border: 1px solid var(--border); border-radius: 22px; padding: 32px;
-      text-align: center; box-shadow: 0 12px 30px rgba(8, 107, 50, 0.08);
+      box-shadow: 0 14px 36px rgba(8, 107, 50, 0.08);
     }
-    .login-card h2 { margin: 12px 0 8px; color: var(--dark-green); }
-    .login-card p { color: var(--muted); font-size: 14px; line-height: 1.5; margin-bottom: 22px; }
-    .gsi-wrap { display: flex; justify-content: center; margin: 18px 0; min-height: 44px; }
-    .notice {
-      background: var(--soft-green); border: 1px solid var(--border);
-      border-radius: 12px; padding: 12px 14px; font-size: 12.5px;
-      color: var(--dark-green); text-align: left; line-height: 1.45; margin-top: 16px;
+    .login-header { text-align: center; margin-bottom: 24px; }
+    .login-header h2 { margin: 14px 0 6px; color: var(--dark-green); font-size: 22px; }
+    .login-header p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text); }
+    .field input {
+      width: 100%; padding: 12px 14px; border: 1px solid var(--border);
+      border-radius: 12px; font-size: 14.5px; outline: none; background: #FBFEFC;
     }
+    .field input:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(30,181,58,0.14); }
+    .submit-btn {
+      width: 100%; padding: 13px 16px; border: none; border-radius: 12px;
+      background: linear-gradient(135deg, var(--green), var(--dark-green));
+      color: #fff; font-size: 15px; font-weight: 700; cursor: pointer;
+      margin-top: 6px;
+    }
+    .submit-btn:disabled { opacity: 0.6; cursor: not-allowed; }
     .error-box {
       background: var(--danger-bg); color: var(--danger);
-      border-radius: 12px; padding: 12px 14px; font-size: 13px;
-      margin-top: 14px; text-align: left;
+      border-radius: 12px; padding: 11px 14px; font-size: 13px;
+      margin-top: 14px;
     }
-    .tabs {
-      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px;
+    .ok-box {
+      background: var(--soft-green); color: var(--dark-green);
+      border: 1px solid var(--border); border-radius: 12px;
+      padding: 11px 14px; font-size: 13px; margin-bottom: 14px;
     }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
     .tab-btn {
       border: 1px solid var(--border); background: var(--card); color: var(--text);
-      padding: 10px 16px; border-radius: 12px; font-weight: 600; font-size: 13.5px;
-      cursor: pointer; transition: all 0.15s ease;
+      padding: 10px 15px; border-radius: 12px; font-weight: 600; font-size: 13.5px;
+      cursor: pointer;
     }
-    .tab-btn.active {
-      background: var(--dark-green); color: #fff; border-color: var(--dark-green);
-    }
+    .tab-btn.active { background: var(--dark-green); color: #fff; border-color: var(--dark-green); }
     .grid-kpi {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 14px; margin-bottom: 22px;
+      gap: 14px; margin-bottom: 20px;
     }
     .kpi {
       background: var(--card); border: 1px solid var(--border);
@@ -112,14 +114,11 @@ export function renderChopPayAdminPortalHtml(params: {
     }
     .panel h3 { margin: 0 0 14px; font-size: 16px; color: var(--dark-green); }
     table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-    th, td {
-      text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--border);
-      vertical-align: middle;
-    }
-    th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
+    th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
     .badge {
       display: inline-block; padding: 4px 10px; border-radius: 999px;
-      font-size: 11.5px; font-weight: 700; text-transform: uppercase;
+      font-size: 11px; font-weight: 700; text-transform: uppercase;
     }
     .badge.ok { background: var(--soft-green); color: var(--dark-green); }
     .badge.warn { background: var(--warn-bg); color: var(--warn); }
@@ -131,7 +130,6 @@ export function renderChopPayAdminPortalHtml(params: {
     }
     .btn.primary { background: var(--green); border-color: var(--green); color: #fff; }
     .btn.danger { background: var(--danger-bg); border-color: #f3c4c4; color: var(--danger); }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .hidden { display: none !important; }
     .muted { color: var(--muted); font-size: 12.5px; }
@@ -144,11 +142,11 @@ export function renderChopPayAdminPortalHtml(params: {
       <div class="logo-mark">C</div>
       <div>
         <h1>ChopPay Admin Web Panel</h1>
-        <span>Sierra Leone Food Marketplace • Escrow • Payments • Governance</span>
+        <span>Sierra Leone Marketplace • Escrow • Monime • Verification</span>
       </div>
     </div>
     <div id="userControls" class="toolbar hidden">
-      <span id="adminEmailLabel" class="muted"></span>
+      <span id="adminUserLabel" class="muted"></span>
       <button class="btn" onclick="refreshCurrentTab()">Refresh</button>
       <button class="btn danger" onclick="signOut()">Sign Out</button>
     </div>
@@ -156,14 +154,23 @@ export function renderChopPayAdminPortalHtml(params: {
 
   <main class="container">
     <section id="loginView" class="login-card">
-      <div class="logo-mark" style="margin:0 auto; width:52px; height:52px; font-size:24px;">C</div>
-      <h2>Administrator Sign-In</h2>
-      <p>Sign in with your authorized ChopPay Administrator Google account. Every action is cryptographically verified by Convex Cloud.</p>
-      <div id="gsiButton" class="gsi-wrap"></div>
-      <div id="loginError" class="error-box hidden"></div>
-      <div class="notice">
-        <strong>One-time setup note:</strong> Ensure <code>https://lovely-hedgehog-598.convex.site</code> is added under <em>Google Cloud Console → Google Auth Platform → Clients → ChopPay Web → Authorized JavaScript origins</em>, and that your profile has <code>accountType: "admin"</code>.
+      <div class="login-header">
+        <div class="logo-mark" style="margin:0 auto; width:54px; height:54px; font-size:26px;">C</div>
+        <h2>Administrator Sign-In</h2>
+        <p>Sign in with your ChopPay Administrator username and password. Protected by PBKDF2-SHA256 &amp; HttpOnly secure cookies.</p>
       </div>
+      <form id="loginForm" onsubmit="handleLogin(event)">
+        <div class="field">
+          <label for="usernameInput">Admin Username</label>
+          <input id="usernameInput" type="text" autocomplete="username" placeholder="e.g. choppay_admin" required />
+        </div>
+        <div class="field">
+          <label for="passwordInput">Password</label>
+          <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your admin password" required />
+        </div>
+        <button id="loginBtn" type="submit" class="submit-btn">Sign In to Admin Panel</button>
+      </form>
+      <div id="loginError" class="error-box hidden"></div>
     </section>
 
     <section id="dashboardView" class="hidden">
@@ -173,19 +180,18 @@ export function renderChopPayAdminPortalHtml(params: {
         <button class="tab-btn" data-tab="escrow" onclick="switchTab('escrow')">Escrow Vault &amp; Disputes</button>
         <button class="tab-btn" data-tab="orders" onclick="switchTab('orders')">Orders</button>
         <button class="tab-btn" data-tab="users" onclick="switchTab('users')">Users</button>
-        <button class="tab-btn" data-tab="governance" onclick="switchTab('governance')">Finance, Risk &amp; Outbox</button>
+        <button class="tab-btn" data-tab="governance" onclick="switchTab('governance')">Finance, Outbox &amp; Security</button>
+        <button class="tab-btn" data-tab="security" onclick="switchTab('security')">Admin Credentials</button>
       </div>
+      <div id="tabSuccess" class="ok-box hidden"></div>
       <div id="tabError" class="error-box hidden" style="margin-bottom:16px;"></div>
       <div id="tabContent"></div>
     </section>
   </main>
 
   <script>
-    const GOOGLE_CLIENT_ID = ${JSON.stringify(safeClientId)};
-    const CONVEX_URL = ${JSON.stringify(safeConvexUrl)};
-
-    let idToken = sessionStorage.getItem("choppay_admin_jwt") || "";
     let currentTab = "overview";
+    let currentAdmin = null;
 
     const fmtNle = (minor) => "NLe " + ((Number(minor || 0)) / 100).toFixed(2);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
@@ -199,22 +205,21 @@ export function renderChopPayAdminPortalHtml(params: {
       return '<span class="badge ' + cls + '">' + esc(status) + '</span>';
     };
 
-    async function convexCall(kind, path, args = {}) {
-      const res = await fetch(CONVEX_URL + "/api/" + kind, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer " + idToken,
-        },
-        body: JSON.stringify({ path, args, format: "json" }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (res.status === 200 && json.status === "success") return json.value;
-      const msg = json.errorMessage || json.errorData || ("HTTP " + res.status);
-      if (res.status === 401) {
-        signOut("Session expired (401). Please sign in with Google again.");
+    async function api(path, method = "GET", body = null) {
+      const opts = { method, credentials: "same-origin", headers: {} };
+      if (body !== null) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
       }
-      throw new Error(msg);
+      const res = await fetch("/admin/api" + path, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 401 && path !== "/login" && path !== "/me") {
+          showLoginScreen(data.error || "Session expired. Please sign in again.");
+        }
+        throw new Error(data.error || ("Request failed (HTTP " + res.status + ")"));
+      }
+      return data;
     }
 
     function showLoginError(msg) {
@@ -224,42 +229,56 @@ export function renderChopPayAdminPortalHtml(params: {
       el.classList.remove("hidden");
     }
 
-    function showTabError(msg) {
-      const el = document.getElementById("tabError");
-      if (!msg) { el.classList.add("hidden"); el.textContent = ""; return; }
-      el.textContent = msg;
-      el.classList.remove("hidden");
+    function showBanner(errMsg, okMsg) {
+      const errEl = document.getElementById("tabError");
+      const okEl = document.getElementById("tabSuccess");
+      if (errMsg) { errEl.textContent = errMsg; errEl.classList.remove("hidden"); }
+      else { errEl.classList.add("hidden"); errEl.textContent = ""; }
+      if (okMsg) { okEl.textContent = okMsg; okEl.classList.remove("hidden"); }
+      else { okEl.classList.add("hidden"); okEl.textContent = ""; }
     }
 
-    function signOut(reason) {
-      idToken = "";
-      sessionStorage.removeItem("choppay_admin_jwt");
+    function showLoginScreen(reason) {
+      currentAdmin = null;
       document.getElementById("dashboardView").classList.add("hidden");
       document.getElementById("userControls").classList.add("hidden");
       document.getElementById("loginView").classList.remove("hidden");
       showLoginError(reason || "");
     }
 
-    async function bootstrapAdminSession() {
+    function showDashboard(admin) {
+      currentAdmin = admin;
+      document.getElementById("adminUserLabel").textContent = admin.displayName + " (@" + admin.username + ")";
+      document.getElementById("loginView").classList.add("hidden");
+      document.getElementById("dashboardView").classList.remove("hidden");
+      document.getElementById("userControls").classList.remove("hidden");
+      showLoginError("");
+      switchTab("overview");
+    }
+
+    async function handleLogin(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById("loginBtn");
+      const username = document.getElementById("usernameInput").value.trim();
+      const password = document.getElementById("passwordInput").value;
+      btn.disabled = true;
+      btn.textContent = "Verifying...";
       showLoginError("");
       try {
-        const bundle = await convexCall("query", "profiles:getCurrentProfile", {});
-        const profile = bundle && bundle.profile;
-        if (!profile) {
-          await convexCall("mutation", "profiles:syncGoogleProfile", {});
-          throw new Error("Profile created, but it does not have administrator privileges yet. Promote this email to accountType: \\"admin\\" in Convex.");
-        }
-        if (profile.accountType !== "admin") {
-          throw new Error("Access denied: " + profile.email + " has role \\"" + profile.accountType + "\\". Only authorized ChopPay Administrators can access this web panel.");
-        }
-        document.getElementById("adminEmailLabel").textContent = profile.fullName + " (" + profile.email + ")";
-        document.getElementById("loginView").classList.add("hidden");
-        document.getElementById("dashboardView").classList.remove("hidden");
-        document.getElementById("userControls").classList.remove("hidden");
-        await switchTab("overview");
+        const res = await api("/login", "POST", { username, password });
+        document.getElementById("passwordInput").value = "";
+        showDashboard(res.admin);
       } catch (err) {
-        signOut(err.message || String(err));
+        showLoginError(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Sign In to Admin Panel";
       }
+    }
+
+    async function signOut() {
+      try { await api("/logout", "POST", {}); } catch (_) {}
+      showLoginScreen("");
     }
 
     async function switchTab(tab) {
@@ -270,47 +289,62 @@ export function renderChopPayAdminPortalHtml(params: {
       await refreshCurrentTab();
     }
 
-    async function refreshCurrentTab() {
-      showTabError("");
-      const container = document.getElementById("tabContent");
-      container.innerHTML = '<div class="panel"><span class="muted">Loading live Convex data...</span></div>';
+    async function refreshCurrentTab(okBanner) {
+      showBanner("", okBanner || "");
+      const el = document.getElementById("tabContent");
+      el.innerHTML = '<div class="panel"><span class="muted">Loading live Convex Cloud data...</span></div>';
       try {
-        if (currentTab === "overview") await renderOverview(container);
-        else if (currentTab === "restaurants") await renderRestaurants(container);
-        else if (currentTab === "escrow") await renderEscrow(container);
-        else if (currentTab === "orders") await renderOrders(container);
-        else if (currentTab === "users") await renderUsers(container);
-        else if (currentTab === "governance") await renderGovernance(container);
+        if (currentTab === "overview") await renderOverview(el);
+        else if (currentTab === "restaurants") await renderRestaurants(el);
+        else if (currentTab === "escrow") await renderEscrow(el);
+        else if (currentTab === "orders") await renderOrders(el);
+        else if (currentTab === "users") await renderUsers(el);
+        else if (currentTab === "governance") await renderGovernance(el);
+        else if (currentTab === "security") renderSecurity(el);
       } catch (err) {
-        showTabError(err.message || String(err));
+        showBanner(err.message, "");
       }
     }
 
     async function renderOverview(el) {
-      const [ov, vault] = await Promise.all([
-        convexCall("query", "admin:getAdminOverview", {}),
-        convexCall("query", "escrow:getAdminEscrowVault", {}),
-      ]);
+      const ov = await api("/overview");
       el.innerHTML =
         '<div class="grid-kpi">' +
-          '<div class="kpi"><div class="label">Total Users</div><div class="value">' + esc(ov.totalUsers ?? 0) + '</div></div>' +
-          '<div class="kpi"><div class="label">Restaurants (Pending)</div><div class="value">' + esc(ov.totalRestaurants ?? 0) + ' (' + esc(ov.pendingRestaurants ?? 0) + ')</div></div>' +
-          '<div class="kpi"><div class="label">Total Orders</div><div class="value">' + esc(ov.totalOrders ?? 0) + '</div></div>' +
-          '<div class="kpi"><div class="label">Verified Volume</div><div class="value">' + fmtNle(ov.totalRevenueMinor ?? ov.totalPaymentVolumeMinor ?? 0) + '</div></div>' +
-          '<div class="kpi"><div class="label">Escrow Currently Held</div><div class="value">' + fmtNle(vault.totalHeldMinor ?? 0) + '</div></div>' +
-          '<div class="kpi"><div class="label">Open Escrow Disputes</div><div class="value">' + esc(vault.openDisputesCount ?? 0) + '</div></div>' +
+          '<div class="kpi"><div class="label">Real Registered Users</div><div class="value">' + esc(ov.totalUsers) + '</div></div>' +
+          '<div class="kpi"><div class="label">Restaurants (Pending)</div><div class="value">' + esc(ov.totalRestaurants) + ' (' + esc(ov.pendingRestaurants) + ')</div></div>' +
+          '<div class="kpi"><div class="label">Total Orders</div><div class="value">' + esc(ov.totalOrders) + '</div></div>' +
+          '<div class="kpi"><div class="label">Verified Volume</div><div class="value">' + fmtNle(ov.totalRevenueMinor) + '</div></div>' +
+          '<div class="kpi"><div class="label">Escrow Currently Held</div><div class="value">' + fmtNle(ov.totalHeldMinor) + '</div></div>' +
+          '<div class="kpi"><div class="label">Open Escrow Disputes</div><div class="value">' + esc(ov.openDisputesCount) + '</div></div>' +
         '</div>' +
         '<div class="panel">' +
-          '<h3>Live Platform Controls</h3>' +
-          '<p class="muted">Use the tabs above to approve pending restaurants (such as <strong>vektolux</strong>), resolve ChopPay Escrow disputes, audit Monime transactions (Orange Money m17, AfriMoney m18, Q Money m13), and monitor Gmail SMTP deliveries.</p>' +
+          '<h3>Quick Platform Actions</h3>' +
+          '<p class="muted" style="margin-top:0;">Manage live Sierra Leone restaurants, remove sample development seed data, and monitor Orange Money (m17), AfriMoney (m18), and Q Money (m13) escrow settlements.</p>' +
+          '<div class="toolbar">' +
+            '<button class="btn primary" onclick="switchTab(\\'restaurants\\')">Review Pending Restaurants (' + esc(ov.pendingRestaurants) + ')</button>' +
+            (ov.demoRestaurantsCount > 0
+              ? '<button class="btn danger" onclick="clearDemoFood()">Clear ' + esc(ov.demoRestaurantsCount) + ' Sample [Demo] Restaurants &amp; Foods</button>'
+              : '<span class="badge ok">All Demo Food Cleared</span>') +
+          '</div>' +
         '</div>';
     }
 
+    async function clearDemoFood() {
+      if (!confirm("Remove all sample [Demo] restaurants and demo food items? Real users and real restaurants (like vektolux) will NOT be touched.")) return;
+      try {
+        const res = await api("/demo/clear", "POST", {});
+        await refreshCurrentTab("Removed " + res.deletedRestaurants + " demo restaurants and " + res.deletedMeals + " demo meals.");
+      } catch (err) {
+        showBanner(err.message, "");
+      }
+    }
+
     async function renderRestaurants(el) {
-      const list = await convexCall("query", "admin:listAllRestaurantsForAdmin", {});
+      const list = await api("/restaurants");
       const rows = (list || []).map((r) =>
         '<tr>' +
-          '<td><strong>' + esc(r.name) + '</strong><div class="muted">' + esc(r.cuisineLabel) + ' • ' + esc(r.city) + '</div></td>' +
+          '<td><strong>' + esc(r.name) + '</strong> ' + (r.isDemoSeed ? '<span class="badge warn">DEMO</span>' : '') +
+          '<div class="muted">' + esc(r.cuisineLabel) + ' • ' + esc(r.city) + '</div></td>' +
           '<td>' + esc(r.email || "") + '<div class="muted">' + esc(r.phone || "") + '</div></td>' +
           '<td>' + badge(r.verificationStatus) + '</td>' +
           '<td>' +
@@ -334,23 +368,23 @@ export function renderChopPayAdminPortalHtml(params: {
     }
 
     async function reviewRestaurant(restaurantId, decision) {
-      const notes = prompt("Optional verification note for " + decision.toUpperCase() + ":", decision === "approved" ? "Verified and approved by ChopPay Sierra Leone Admin." : "") || undefined;
+      const notes = prompt("Verification note for " + decision.toUpperCase() + ":", decision === "approved" ? "Verified and approved by ChopPay Sierra Leone Admin." : "") || undefined;
       try {
-        await convexCall("mutation", "admin:reviewRestaurantVerification", { restaurantId, decision, notes });
-        await refreshCurrentTab();
+        await api("/restaurants/review", "POST", { restaurantId, decision, notes });
+        await refreshCurrentTab("Restaurant updated to " + decision.toUpperCase() + " and owner notified by email.");
       } catch (err) {
-        showTabError(err.message);
+        showBanner(err.message, "");
       }
     }
 
     async function renderEscrow(el) {
-      const vault = await convexCall("query", "escrow:getAdminEscrowVault", {});
+      const vault = await api("/escrow");
       const holds = vault.holds || [];
       const rows = holds.map((h) => {
         const actionable = ["held", "delivery_proof_submitted", "disputed"].includes(h.status);
         return '<tr>' +
           '<td class="mono">' + esc(h.escrowCode) + '<div class="muted">' + esc(h.restaurantName || "") + '</div></td>' +
-          '<td>' + fmtNle(h.amountHeldMinor) + '<div class="muted">Merchant net: ' + fmtNle(h.merchantNetMinor) + '</div></td>' +
+          '<td>' + fmtNle(h.grossAmountMinor) + '<div class="muted">Merchant net: ' + fmtNle(h.merchantNetMinor) + '</div></td>' +
           '<td>' + badge(h.status) + (h.disputeReason ? '<div class="muted">' + esc(h.disputeReason) + '</div>' : '') + '</td>' +
           '<td>' + (actionable
             ? '<button class="btn primary" onclick="resolveEscrow(\\'' + esc(h._id) + '\\', \\'release_to_merchant\\')">Release 100%</button>' +
@@ -367,32 +401,28 @@ export function renderChopPayAdminPortalHtml(params: {
           '<div class="kpi"><div class="label">Open Disputes</div><div class="value">' + esc(vault.openDisputesCount) + '</div></div>' +
         '</div>' +
         '<div class="panel"><h3>ChopPay Escrow Vault (' + holds.length + ')</h3>' +
-        '<table><thead><tr><th>Escrow Code</th><th>Amount</th><th>Status</th><th>Dispute Resolution</th></tr></thead><tbody>' +
+        '<table><thead><tr><th>Escrow Code</th><th>Amount</th><th>Status</th><th>Resolution</th></tr></thead><tbody>' +
         (rows || '<tr><td colspan="4" class="muted">No escrow holds recorded yet.</td></tr>') +
         '</tbody></table></div>';
     }
 
     async function resolveEscrow(escrowId, decision, merchantShareMinor) {
-      const notes = prompt("Enter admin resolution notes (required):", "Reviewed delivery & dispute evidence.");
+      const notes = prompt("Enter resolution notes (min 4 characters):", "Reviewed delivery evidence.");
       if (!notes || notes.trim().length < 4) return;
       try {
-        const args = { escrowId, decision, notes: notes.trim() };
-        if (decision === "partial_split" && typeof merchantShareMinor === "number") {
-          args.merchantShareMinor = merchantShareMinor;
-        }
-        await convexCall("mutation", "escrow:resolveEscrowDisputeByAdmin", args);
-        await refreshCurrentTab();
+        await api("/escrow/resolve", "POST", { escrowId, decision, merchantShareMinor, notes: notes.trim() });
+        await refreshCurrentTab("Escrow dispute resolved (" + decision + ").");
       } catch (err) {
-        showTabError(err.message);
+        showBanner(err.message, "");
       }
     }
 
     async function renderOrders(el) {
-      const orders = await convexCall("query", "admin:listAllOrdersForAdmin", {});
+      const orders = await api("/orders");
       const rows = (orders || []).map((o) =>
         '<tr>' +
           '<td class="mono">' + esc(o.orderReference) + '<div class="muted">' + esc(o.orderType) + '</div></td>' +
-          '<td>' + esc(o.restaurantName || o.restaurantId) + '</td>' +
+          '<td>' + esc(o.restaurantName) + '</td>' +
           '<td>' + fmtNle(o.totalAmountMinor) + '</td>' +
           '<td>' + badge(o.paymentStatus) + ' ' + badge(o.status) + '</td>' +
         '</tr>'
@@ -405,83 +435,91 @@ export function renderChopPayAdminPortalHtml(params: {
     }
 
     async function renderUsers(el) {
-      const users = await convexCall("query", "admin:listAllUsersForAdmin", {});
+      const users = await api("/users");
       const rows = (users || []).map((u) =>
         '<tr>' +
           '<td><strong>' + esc(u.fullName) + '</strong><div class="muted">' + esc(u.email) + '</div></td>' +
           '<td>' + badge(u.accountType) + '</td>' +
           '<td>' + esc(u.defaultCity || "") + '<div class="muted">' + esc(u.phoneNumber || "") + '</div></td>' +
           '<td>' + badge(u.status) + '</td>' +
-          '<td>' + (u.accountType === "admin"
-            ? '<span class="muted">Admin</span>'
-            : u.status === "active"
-              ? '<button class="btn danger" onclick="setUserStatus(\\'' + esc(u._id) + '\\', \\'suspended\\')">Suspend</button>'
-              : '<button class="btn primary" onclick="setUserStatus(\\'' + esc(u._id) + '\\', \\'active\\')">Reactivate</button>') + '</td>' +
+          '<td>' + (u.status === "active"
+            ? '<button class="btn danger" onclick="setUserStatus(\\'' + esc(u._id) + '\\', \\'suspended\\')">Suspend</button>'
+            : '<button class="btn primary" onclick="setUserStatus(\\'' + esc(u._id) + '\\', \\'active\\')">Reactivate</button>') + '</td>' +
         '</tr>'
       ).join("");
       el.innerHTML =
-        '<div class="panel"><h3>Registered Google Accounts (' + (users || []).length + ')</h3>' +
+        '<div class="panel"><h3>Registered Mobile Accounts (' + (users || []).length + ')</h3>' +
         '<table><thead><tr><th>User</th><th>Role</th><th>City / Phone</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
         (rows || '<tr><td colspan="5" class="muted">No users found.</td></tr>') +
         '</tbody></table></div>';
     }
 
     async function setUserStatus(profileId, status) {
-      const reason = prompt("Reason for setting account to " + status + ":", "Administrator review") || undefined;
+      const reason = prompt("Reason for setting user to " + status + ":", "Administrator review") || undefined;
       try {
-        await convexCall("mutation", "admin:updateUserStatusByAdmin", { profileId, status, reason });
-        await refreshCurrentTab();
+        await api("/users/status", "POST", { profileId, status, reason });
+        await refreshCurrentTab("User account updated to " + status.toUpperCase() + ".");
       } catch (err) {
-        showTabError(err.message);
+        showBanner(err.message, "");
       }
     }
 
     async function renderGovernance(el) {
-      const [txns, emails, logs] = await Promise.all([
-        convexCall("query", "admin:listAllTransactionsForAdmin", {}),
-        convexCall("query", "emailOutbox:listRecentEmailDeliveriesForAdmin", {}),
-        convexCall("query", "admin:listAuditLogs", {}),
-      ]);
-      const emailRows = (emails || []).slice(0, 15).map((e) =>
+      const g = await api("/governance");
+      const emailRows = (g.emails || []).slice(0, 15).map((e) =>
         '<tr><td>' + esc(e.toEmail) + '</td><td>' + esc(e.subject) + '</td><td>' + badge(e.status) + '</td></tr>'
       ).join("");
-      const logRows = (logs || []).slice(0, 15).map((l) =>
+      const logRows = (g.logs || []).slice(0, 15).map((l) =>
         '<tr><td class="mono">' + esc(l.action) + '</td><td>' + esc(l.entityType) + '</td><td class="mono">' + esc(l.entityId) + '</td></tr>'
       ).join("");
       el.innerHTML =
-        '<div class="panel"><h3>Recent Transactions (' + (txns || []).length + ')</h3><p class="muted">' +
-        ((txns || []).length ? (txns || []).slice(0, 10).map((t) => esc(t.transactionReference) + ' • ' + fmtNle(t.amountMinor) + ' (' + esc(t.status) + ')').join('<br/>') : 'No settled transactions yet.') +
+        '<div class="panel"><h3>Recent Settled Transactions (' + (g.txns || []).length + ')</h3><p class="muted">' +
+        ((g.txns || []).length ? (g.txns || []).slice(0, 10).map((t) => esc(t.transactionReference) + ' • ' + fmtNle(t.amountMinor) + ' (' + esc(t.status) + ')').join('<br/>') : 'No settled transactions yet.') +
         '</p></div>' +
-        '<div class="panel"><h3>SMTP Email Outbox (SL-CHOPPAY)</h3><table><thead><tr><th>Recipient</th><th>Subject</th><th>Status</th></tr></thead><tbody>' +
-        (emailRows || '<tr><td colspan="3" class="muted">No emails queued.</td></tr>') +
+        '<div class="panel"><h3>Branded SMTP Outbox (SL-CHOPPAY)</h3><table><thead><tr><th>Recipient</th><th>Subject</th><th>Status</th></tr></thead><tbody>' +
+        (emailRows || '<tr><td colspan="3" class="muted">No emails sent yet.</td></tr>') +
         '</tbody></table></div>' +
         '<div class="panel"><h3>Security Audit Log</h3><table><thead><tr><th>Action</th><th>Entity</th><th>ID</th></tr></thead><tbody>' +
         (logRows || '<tr><td colspan="3" class="muted">No audit entries.</td></tr>') +
         '</tbody></table></div>';
     }
 
-    window.addEventListener("load", () => {
-      if (idToken) {
-        bootstrapAdminSession();
+    function renderSecurity(el) {
+      el.innerHTML =
+        '<div class="panel" style="max-width:520px;">' +
+          '<h3>Update Admin Username &amp; Password</h3>' +
+          '<p class="muted">Change your administrator username or password at any time. Passwords are stored exclusively as 100,000-iteration PBKDF2-SHA256 salted hashes.</p>' +
+          '<form onsubmit="handleChangePassword(event)">' +
+            '<div class="field"><label>Current Password *</label><input id="curPw" type="password" required /></div>' +
+            '<div class="field"><label>Admin Username</label><input id="newUser" type="text" value="' + esc(currentAdmin ? currentAdmin.username : "") + '" required /></div>' +
+            '<div class="field"><label>New Password (min 8 characters) *</label><input id="newPw" type="password" minlength="8" required /></div>' +
+            '<button class="submit-btn" type="submit">Save New Credentials</button>' +
+          '</form>' +
+        '</div>';
+    }
+
+    async function handleChangePassword(ev) {
+      ev.preventDefault();
+      try {
+        const res = await api("/change-password", "POST", {
+          currentPassword: document.getElementById("curPw").value,
+          newUsername: document.getElementById("newUser").value.trim(),
+          newPassword: document.getElementById("newPw").value,
+        });
+        currentAdmin.username = res.username;
+        document.getElementById("adminUserLabel").textContent = res.displayName + " (@" + res.username + ")";
+        await refreshCurrentTab("Admin credentials updated securely!");
+      } catch (err) {
+        showBanner(err.message, "");
       }
-      if (window.google && window.google.accounts && GOOGLE_CLIENT_ID) {
-        window.google.accounts.id.initialize({
-          client_id: GOOGLE_CLIENT_ID,
-          callback: (response) => {
-            if (response && response.credential) {
-              idToken = response.credential;
-              sessionStorage.setItem("choppay_admin_jwt", idToken);
-              bootstrapAdminSession();
-            }
-          },
-        });
-        window.google.accounts.id.renderButton(document.getElementById("gsiButton"), {
-          theme: "outline",
-          size: "large",
-          shape: "pill",
-          text: "signin_with",
-          width: 300,
-        });
+    }
+
+    window.addEventListener("load", async () => {
+      try {
+        const me = await api("/me");
+        if (me && me.admin) showDashboard(me.admin);
+      } catch (_) {
+        showLoginScreen("");
       }
     });
   </script>

@@ -9,6 +9,7 @@
  */
 
 import type * as admin from "../admin.js";
+import type * as adminWebAuth from "../adminWebAuth.js";
 import type * as adminWebPortal from "../adminWebPortal.js";
 import type * as aiAssistant from "../aiAssistant.js";
 import type * as auditTests from "../auditTests.js";
@@ -37,6 +38,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
+  adminWebAuth: typeof adminWebAuth;
   adminWebPortal: typeof adminWebPortal;
   aiAssistant: typeof aiAssistant;
   auditTests: typeof auditTests;

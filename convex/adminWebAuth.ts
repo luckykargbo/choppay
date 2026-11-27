@@ -1,0 +1,590 @@
+import { ConvexError, v } from "convex/values";
+import {
+  internalAction,
+  internalMutation,
+  internalQuery,
+} from "./_generated/server";
+import { internal } from "./_generated/api";
+
+const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+const PBKDF2_ITERATIONS = 100_000;
+
+export function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export function randomHex(byteLength: number): string {
+  const buf = new Uint8Array(byteLength);
+  crypto.getRandomValues(buf);
+  return bytesToHex(buf);
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+export async function pbkdf2HashHex(
+  password: string,
+  saltHex: string
+): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt: new TextEncoder().encode(saltHex),
+      iterations: PBKDF2_ITERATIONS,
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(derived));
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+// ================= CREDENTIAL & SESSION MANAGEMENT (INTERNAL ONLY) =================
+
+export const upsertAdminAccountRecord = internalMutation({
+  args: {
+    username: v.string(),
+    displayName: v.string(),
+    passwordSalt: v.string(),
+    passwordHash: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const cleanUser = args.username.trim().toLowerCase();
+    const now = Date.now();
+    const existing = await ctx.db
+      .query("admin_web_accounts")
+      .withIndex("by_username", (q) => q.eq("username", cleanUser))
+      .unique();
+
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        displayName: args.displayName.trim(),
+        passwordSalt: args.passwordSalt,
+        passwordHash: args.passwordHash,
+        failedAttempts: 0,
+        lockedUntil: undefined,
+        isActive: true,
+        updatedAt: now,
+      });
+      return { accountId: existing._id, username: cleanUser, created: false };
+    }
+
+    const accountId = await ctx.db.insert("admin_web_accounts", {
+      username: cleanUser,
+      displayName: args.displayName.trim(),
+      passwordSalt: args.passwordSalt,
+      passwordHash: args.passwordHash,
+      failedAttempts: 0,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { accountId, username: cleanUser, created: true };
+  },
+});
+
+/**
+ * Owner CLI / Convex Dashboard action to create or reset a Web Admin account.
+ * Hashes password with PBKDF2-SHA256 (100,000 iterations + random salt).
+ */
+export const setWebAdminCredentials = internalAction({
+  args: {
+    username: v.string(),
+    password: v.string(),
+    displayName: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<{ username: string; created: boolean }> => {
+    const cleanUser = args.username.trim().toLowerCase();
+    if (cleanUser.length < 3) {
+      throw new ConvexError("VALIDATION_ERROR: Username must be at least 3 characters.");
+    }
+    if (args.password.length < 8) {
+      throw new ConvexError("VALIDATION_ERROR: Password must be at least 8 characters.");
+    }
+    const salt = randomHex(16);
+    const hash = await pbkdf2HashHex(args.password, salt);
+    const res = (await ctx.runMutation(
+      internal.adminWebAuth.upsertAdminAccountRecord,
+      {
+        username: cleanUser,
+        displayName: args.displayName?.trim() || "ChopPay Administrator",
+        passwordSalt: salt,
+        passwordHash: hash,
+      }
+    )) as { username: string; created: boolean };
+    return { username: res.username, created: res.created };
+  },
+});
+
+export const getAccountByUsernameInternal = internalQuery({
+  args: { username: v.string() },
+  handler: async (ctx, args) => {
+    const clean = args.username.trim().toLowerCase();
+    return await ctx.db
+      .query("admin_web_accounts")
+      .withIndex("by_username", (q) => q.eq("username", clean))
+      .unique();
+  },
+});
+
+export const recordFailedLoginInternal = internalMutation({
+  args: { accountId: v.id("admin_web_accounts") },
+  handler: async (ctx, args) => {
+    const acc = await ctx.db.get(args.accountId);
+    if (!acc) return;
+    const nextAttempts = acc.failedAttempts + 1;
+    const now = Date.now();
+    await ctx.db.patch(acc._id, {
+      failedAttempts: nextAttempts,
+      lockedUntil:
+        nextAttempts >= MAX_FAILED_ATTEMPTS ? now + LOCKOUT_DURATION_MS : acc.lockedUntil,
+      updatedAt: now,
+    });
+  },
+});
+
+export const createWebSessionInternal = internalMutation({
+  args: {
+    accountId: v.id("admin_web_accounts"),
+    tokenHash: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const acc = await ctx.db.get(args.accountId);
+    if (!acc || !acc.isActive) {
+      throw new ConvexError("FORBIDDEN: Admin account inactive.");
+    }
+    const now = Date.now();
+    await ctx.db.patch(acc._id, {
+      failedAttempts: 0,
+      lockedUntil: undefined,
+      updatedAt: now,
+    });
+    const expiresAt = now + SESSION_TTL_MS;
+    await ctx.db.insert("admin_web_sessions", {
+      tokenHash: args.tokenHash,
+      accountId: acc._id,
+      username: acc.username,
+      displayName: acc.displayName,
+      createdAt: now,
+      expiresAt,
+    });
+    return {
+      username: acc.username,
+      displayName: acc.displayName,
+      expiresAt,
+    };
+  },
+});
+
+export const validateWebSessionInternal = internalQuery({
+  args: { tokenHash: v.string() },
+  handler: async (ctx, args) => {
+    const session = await ctx.db
+      .query("admin_web_sessions")
+      .withIndex("by_token_hash", (q) => q.eq("tokenHash", args.tokenHash))
+      .unique();
+    if (!session || session.revokedAt || session.expiresAt < Date.now()) {
+      return null;
+    }
+    const acc = await ctx.db.get(session.accountId);
+    if (!acc || !acc.isActive) return null;
+    return {
+      sessionId: session._id,
+      accountId: acc._id,
+      username: acc.username,
+      displayName: acc.displayName,
+      expiresAt: session.expiresAt,
+    };
+  },
+});
+
+export const revokeWebSessionInternal = internalMutation({
+  args: { tokenHash: v.string() },
+  handler: async (ctx, args) => {
+    const session = await ctx.db
+      .query("admin_web_sessions")
+      .withIndex("by_token_hash", (q) => q.eq("tokenHash", args.tokenHash))
+      .unique();
+    if (session && !session.revokedAt) {
+      await ctx.db.patch(session._id, { revokedAt: Date.now() });
+    }
+  },
+});
+
+export const updateAdminPasswordInternal = internalMutation({
+  args: {
+    accountId: v.id("admin_web_accounts"),
+    newUsername: v.optional(v.string()),
+    newDisplayName: v.optional(v.string()),
+    newSalt: v.string(),
+    newHash: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const acc = await ctx.db.get(args.accountId);
+    if (!acc) throw new ConvexError("NOT_FOUND: Admin account not found.");
+    const nextUsername = args.newUsername?.trim().toLowerCase() || acc.username;
+    if (nextUsername !== acc.username) {
+      const collision = await ctx.db
+        .query("admin_web_accounts")
+        .withIndex("by_username", (q) => q.eq("username", nextUsername))
+        .unique();
+      if (collision) {
+        throw new ConvexError("VALIDATION_ERROR: That admin username is already taken.");
+      }
+    }
+    await ctx.db.patch(acc._id, {
+      username: nextUsername,
+      displayName: args.newDisplayName?.trim() || acc.displayName,
+      passwordSalt: args.newSalt,
+      passwordHash: args.newHash,
+      failedAttempts: 0,
+      lockedUntil: undefined,
+      updatedAt: Date.now(),
+    });
+    return { username: nextUsername, displayName: args.newDisplayName?.trim() || acc.displayName };
+  },
+});
+
+// ================= INTERNAL ADMIN DASHBOARD QUERIES & MUTATIONS =================
+
+export const getWebAdminOverviewInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const [profiles, restaurants, orders, payments, holds] = await Promise.all([
+      ctx.db.query("profiles").collect(),
+      ctx.db.query("restaurants").collect(),
+      ctx.db.query("orders").collect(),
+      ctx.db.query("payments").collect(),
+      ctx.db.query("escrow_holds").collect(),
+    ]);
+
+    const succeededPayments = payments.filter((p) => p.status === "succeeded");
+    const totalVolumeMinor = succeededPayments.reduce(
+      (sum, p) => sum + p.amountMinor,
+      0
+    );
+    const totalHeldMinor = holds
+      .filter((h) => h.status === "held" || h.status === "delivery_proof_submitted")
+      .reduce((sum, h) => sum + h.grossAmountMinor, 0);
+    const totalReleasedMinor = holds
+      .filter((h) => h.status === "released")
+      .reduce((sum, h) => sum + h.merchantNetMinor, 0);
+    const totalRefundedMinor = holds
+      .filter((h) => h.status === "refunded")
+      .reduce((sum, h) => sum + (h.customerRefundedMinor ?? h.grossAmountMinor), 0);
+
+    return {
+      totalUsers: profiles.filter((p) => !p.isDemoSeed).length,
+      totalRestaurants: restaurants.length,
+      demoRestaurantsCount: restaurants.filter((r) => r.isDemoSeed === true).length,
+      pendingRestaurants: restaurants.filter((r) => r.verificationStatus === "pending").length,
+      approvedRestaurants: restaurants.filter((r) => r.verificationStatus === "approved").length,
+      totalOrders: orders.length,
+      totalRevenueMinor: totalVolumeMinor,
+      totalHeldMinor,
+      totalReleasedMinor,
+      totalRefundedMinor,
+      openDisputesCount: holds.filter((h) => h.status === "disputed").length,
+    };
+  },
+});
+
+export const listWebAdminRestaurantsInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    return await ctx.db.query("restaurants").order("desc").take(200);
+  },
+});
+
+export const reviewWebAdminRestaurantInternal = internalMutation({
+  args: {
+    restaurantId: v.id("restaurants"),
+    decision: v.union(
+      v.literal("approved"),
+      v.literal("rejected"),
+      v.literal("suspended"),
+      v.literal("pending")
+    ),
+    notes: v.optional(v.string()),
+    adminUsername: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const restaurant = await ctx.db.get(args.restaurantId);
+    if (!restaurant) throw new ConvexError("NOT_FOUND: Restaurant not found.");
+
+    const now = Date.now();
+    await ctx.db.patch(args.restaurantId, {
+      verificationStatus: args.decision,
+      verificationNotes: args.notes?.trim(),
+      verifiedAt: now,
+      updatedAt: now,
+    });
+
+    if (restaurant.businessId) {
+      await ctx.db.patch(restaurant.businessId, {
+        verificationStatus: args.decision,
+        verificationNotes: args.notes?.trim(),
+        verifiedAt: now,
+        updatedAt: now,
+      });
+    }
+
+    await ctx.db.insert("notifications", {
+      profileId: restaurant.ownerProfileId,
+      type: "verification",
+      title: `Restaurant status: ${args.decision.toUpperCase()}`,
+      body:
+        args.notes?.trim() ??
+        `Your restaurant "${restaurant.name}" status was updated to ${args.decision}.`,
+      relatedId: restaurant._id,
+      isRead: false,
+      createdAt: now,
+    });
+
+    const owner = await ctx.db.get(restaurant.ownerProfileId);
+    if (owner?.email) {
+      await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+        dedupeKey: `rest_verify_${restaurant._id}_${args.decision}_${now}`,
+        toEmail: owner.email,
+        templateType: "restaurant_approval",
+        subject: `ChopPay Restaurant Verification: ${restaurant.name} (${args.decision.toUpperCase()})`,
+        textBody: `Hello ${owner.fullName}, your restaurant "${restaurant.name}" verification status has been updated to ${args.decision.toUpperCase()}.${args.notes?.trim() ? ` Notes: ${args.notes.trim()}` : ""}`,
+        htmlBody: `<h2>ChopPay Restaurant Verification Update</h2><p>Hello ${owner.fullName},</p><p>Your restaurant <strong>${restaurant.name}</strong> status is now <strong>${args.decision.toUpperCase()}</strong>.</p>${args.notes?.trim() ? `<p>Notes: ${args.notes.trim()}</p>` : ""}`,
+      });
+    }
+
+    await ctx.db.insert("audit_logs", {
+      actorProfileId: restaurant.ownerProfileId,
+      action: `web_admin.restaurant_${args.decision}`,
+      entityType: "restaurants",
+      entityId: String(restaurant._id),
+      metadataJson: JSON.stringify({
+        adminUsername: args.adminUsername,
+        notes: args.notes,
+      }),
+      createdAt: now,
+    });
+
+    return await ctx.db.get(args.restaurantId);
+  },
+});
+
+export const getWebAdminEscrowInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const holds = await ctx.db.query("escrow_holds").order("desc").take(150);
+    const enriched = await Promise.all(
+      holds.map(async (h) => {
+        const rest = await ctx.db.get(h.restaurantId);
+        return {
+          ...h,
+          deliveryConfirmationCode: undefined,
+          restaurantName: rest?.name ?? "Restaurant",
+        };
+      })
+    );
+    return {
+      holds: enriched,
+      totalHeldMinor: holds
+        .filter((h) => h.status === "held" || h.status === "delivery_proof_submitted")
+        .reduce((s, h) => s + h.grossAmountMinor, 0),
+      totalReleasedMinor: holds
+        .filter((h) => h.status === "released")
+        .reduce((s, h) => s + h.merchantNetMinor, 0),
+      totalRefundedMinor: holds
+        .filter((h) => h.status === "refunded")
+        .reduce((s, h) => s + (h.customerRefundedMinor ?? h.grossAmountMinor), 0),
+      openDisputesCount: holds.filter((h) => h.status === "disputed").length,
+    };
+  },
+});
+
+export const resolveWebAdminEscrowInternal = internalMutation({
+  args: {
+    escrowId: v.id("escrow_holds"),
+    decision: v.union(
+      v.literal("release_to_merchant"),
+      v.literal("refund_customer"),
+      v.literal("partial_split")
+    ),
+    merchantShareMinor: v.optional(v.number()),
+    notes: v.string(),
+    adminUsername: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const escrow = await ctx.db.get(args.escrowId);
+    if (!escrow) throw new ConvexError("NOT_FOUND: Escrow hold not found.");
+    if (
+      escrow.status !== "held" &&
+      escrow.status !== "delivery_proof_submitted" &&
+      escrow.status !== "disputed"
+    ) {
+      throw new ConvexError("INVALID_STATE: Escrow is already finalized.");
+    }
+    if (args.notes.trim().length < 4) {
+      throw new ConvexError("VALIDATION_ERROR: Resolution notes required.");
+    }
+    const now = Date.now();
+    const wallet = await ctx.db
+      .query("merchant_wallets")
+      .withIndex("by_restaurant", (q) => q.eq("restaurantId", escrow.restaurantId))
+      .unique();
+
+    let nextStatus: "released" | "refunded" = "released";
+    let merchantPayout = 0;
+    let customerRefund = 0;
+
+    if (args.decision === "release_to_merchant") {
+      nextStatus = "released";
+      merchantPayout = escrow.merchantNetMinor;
+    } else if (args.decision === "refund_customer") {
+      nextStatus = "refunded";
+      merchantPayout = 0;
+      customerRefund = escrow.grossAmountMinor;
+    } else {
+      nextStatus = "released";
+      merchantPayout = Math.max(
+        0,
+        Math.min(
+          escrow.merchantNetMinor,
+          args.merchantShareMinor ?? Math.round(escrow.merchantNetMinor * 0.8)
+        )
+      );
+      customerRefund = Math.max(0, escrow.grossAmountMinor - merchantPayout);
+    }
+
+    await ctx.db.patch(escrow._id, {
+      status: nextStatus,
+      customerRefundedMinor: customerRefund > 0 ? customerRefund : undefined,
+      resolutionNotes: `[Web Admin ${args.adminUsername}] ${args.notes.trim()}`,
+      releasedAt: merchantPayout > 0 ? now : undefined,
+      updatedAt: now,
+    });
+
+    if (wallet) {
+      await ctx.db.patch(wallet._id, {
+        heldEscrowMinor: Math.max(
+          0,
+          wallet.heldEscrowMinor - escrow.merchantNetMinor
+        ),
+        availableBalanceMinor: wallet.availableBalanceMinor + merchantPayout,
+        totalReleasedMinor: wallet.totalReleasedMinor + merchantPayout,
+        updatedAt: now,
+      });
+    }
+
+    await ctx.db.insert("audit_logs", {
+      actorProfileId: escrow.customerProfileId,
+      action: `web_admin.escrow_${args.decision}`,
+      entityType: "escrow_holds",
+      entityId: String(escrow._id),
+      metadataJson: JSON.stringify({
+        adminUsername: args.adminUsername,
+        merchantPayout,
+        notes: args.notes.trim(),
+      }),
+      createdAt: now,
+    });
+
+    return { escrowId: escrow._id, status: nextStatus, merchantPayout };
+  },
+});
+
+export const listWebAdminOrdersInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const orders = await ctx.db.query("orders").order("desc").take(120);
+    return await Promise.all(
+      orders.map(async (o) => {
+        const rest = await ctx.db.get(o.restaurantId);
+        return {
+          ...o,
+          deliveryConfirmationCode: undefined,
+          restaurantName: rest?.name ?? "Restaurant",
+        };
+      })
+    );
+  },
+});
+
+export const listWebAdminUsersInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    return await ctx.db.query("profiles").order("desc").take(200);
+  },
+});
+
+export const updateWebAdminUserStatusInternal = internalMutation({
+  args: {
+    profileId: v.id("profiles"),
+    status: v.union(v.literal("active"), v.literal("suspended")),
+    reason: v.optional(v.string()),
+    adminUsername: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const target = await ctx.db.get(args.profileId);
+    if (!target) throw new ConvexError("NOT_FOUND: Profile not found.");
+    const now = Date.now();
+    await ctx.db.patch(args.profileId, {
+      status: args.status,
+      updatedAt: now,
+    });
+    if (target.email) {
+      await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+        dedupeKey: `acct_status_${args.profileId}_${args.status}_${now}`,
+        toEmail: target.email,
+        templateType: "account_alert",
+        subject: `ChopPay Account Status Update: ${args.status.toUpperCase()}`,
+        textBody: `Your ChopPay account status has been updated to ${args.status.toUpperCase()}.${args.reason ? ` Reason: ${args.reason}` : ""}`,
+        htmlBody: `<h2>ChopPay Account Status Update</h2><p>Your account status is now <strong>${args.status.toUpperCase()}</strong>.</p>${args.reason ? `<p>Reason: ${args.reason}</p>` : ""}`,
+      });
+    }
+    await ctx.db.insert("audit_logs", {
+      actorProfileId: target._id,
+      action: `web_admin.user_${args.status}`,
+      entityType: "profiles",
+      entityId: String(target._id),
+      metadataJson: JSON.stringify({
+        adminUsername: args.adminUsername,
+        reason: args.reason,
+      }),
+      createdAt: now,
+    });
+    return { profileId: target._id, status: args.status };
+  },
+});
+
+export const getWebAdminGovernanceInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const [txns, emails, logs] = await Promise.all([
+      ctx.db.query("transactions").order("desc").take(60),
+      ctx.db.query("email_outbox").order("desc").take(40),
+      ctx.db.query("audit_logs").withIndex("by_created_at").order("desc").take(50),
+    ]);
+    return { txns, emails, logs };
+  },
+});

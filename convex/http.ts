@@ -3,38 +3,434 @@ import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getConfiguredEnv } from "./lib/env";
 import { renderChopPayAdminPortalHtml } from "./adminWebPortal";
+import {
+  constantTimeEqual,
+  pbkdf2HashHex,
+  randomHex,
+  sha256Hex,
+} from "./adminWebAuth";
+import { Id } from "./_generated/dataModel";
 
 const http = httpRouter();
 
+const ADMIN_COOKIE_NAME = "choppay_admin_session";
+
+function parseCookie(header: string | null, name: string): string | null {
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) return decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return null;
+}
+
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {}
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...extraHeaders,
+    },
+  });
+}
+
+async function requireWebAdminSession(
+  ctx: Parameters<Parameters<typeof httpAction>[0]>[0],
+  request: Request
+): Promise<{
+  sessionId: Id<"admin_web_sessions">;
+  accountId: Id<"admin_web_accounts">;
+  username: string;
+  displayName: string;
+} | null> {
+  const token = parseCookie(request.headers.get("cookie"), ADMIN_COOKIE_NAME);
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  return (await ctx.runQuery(internal.adminWebAuth.validateWebSessionInternal, {
+    tokenHash,
+  })) as {
+    sessionId: Id<"admin_web_sessions">;
+    accountId: Id<"admin_web_accounts">;
+    username: string;
+    displayName: string;
+  } | null;
+}
+
 /**
  * Dedicated ChopPay Administrator Web Panel (`GET /admin`).
- * Hosted directly on Convex Cloud with Google OAuth Sign-In and strict server-side `requireAdmin`.
+ * Uses Username + Password authentication (PBKDF2-SHA256 + HttpOnly Secure Cookie).
  */
-const adminPortalHandler = httpAction(async (_ctx, request) => {
-  const url = new URL(request.url);
-  const convexCloudUrl = url.origin.replace(".convex.site", ".convex.cloud");
-  const googleClientId =
-    getConfiguredEnv(process.env.GOOGLE_CLIENT_ID) ??
-    "596165977401-sv97kmb8t5120hh4ll3918sp34juao74.apps.googleusercontent.com";
-
-  return new Response(
-    renderChopPayAdminPortalHtml({
-      googleClientId,
-      convexCloudUrl,
-    }),
-    {
-      status: 200,
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        "X-Frame-Options": "DENY",
-        "Referrer-Policy": "strict-origin-when-cross-origin",
-      },
-    }
-  );
+const adminPortalHandler = httpAction(async () => {
+  return new Response(renderChopPayAdminPortalHtml(), {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "X-Frame-Options": "DENY",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "strict-origin-when-cross-origin",
+    },
+  });
 });
 
 http.route({ path: "/admin", method: "GET", handler: adminPortalHandler });
 http.route({ path: "/admin/", method: "GET", handler: adminPortalHandler });
+
+http.route({
+  path: "/admin/api/login",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    try {
+      const body = (await request.json()) as {
+        username?: string;
+        password?: string;
+      };
+      const username = (body.username ?? "").trim().toLowerCase();
+      const password = body.password ?? "";
+      if (!username || !password) {
+        return jsonResponse({ error: "Username and password are required." }, 400);
+      }
+
+      const account = (await ctx.runQuery(
+        internal.adminWebAuth.getAccountByUsernameInternal,
+        { username }
+      )) as {
+        _id: Id<"admin_web_accounts">;
+        username: string;
+        displayName: string;
+        passwordSalt: string;
+        passwordHash: string;
+        failedAttempts: number;
+        lockedUntil?: number;
+        isActive: boolean;
+      } | null;
+
+      if (!account || !account.isActive) {
+        return jsonResponse({ error: "Invalid username or password." }, 401);
+      }
+
+      if (account.lockedUntil && account.lockedUntil > Date.now()) {
+        const mins = Math.ceil((account.lockedUntil - Date.now()) / 60000);
+        return jsonResponse(
+          { error: `Too many failed attempts. Account locked for ${mins} minute(s).` },
+          429
+        );
+      }
+
+      const candidateHash = await pbkdf2HashHex(password, account.passwordSalt);
+      if (!constantTimeEqual(candidateHash, account.passwordHash)) {
+        await ctx.runMutation(internal.adminWebAuth.recordFailedLoginInternal, {
+          accountId: account._id,
+        });
+        return jsonResponse({ error: "Invalid username or password." }, 401);
+      }
+
+      const rawToken = randomHex(32);
+      const tokenHash = await sha256Hex(rawToken);
+      const session = await ctx.runMutation(
+        internal.adminWebAuth.createWebSessionInternal,
+        { accountId: account._id, tokenHash }
+      );
+
+      const cookie = `${ADMIN_COOKIE_NAME}=${rawToken}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=28800`;
+      return jsonResponse(
+        { ok: true, admin: session },
+        200,
+        { "Set-Cookie": cookie }
+      );
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Login failed." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
+  path: "/admin/api/logout",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const token = parseCookie(request.headers.get("cookie"), ADMIN_COOKIE_NAME);
+    if (token) {
+      const tokenHash = await sha256Hex(token);
+      await ctx.runMutation(internal.adminWebAuth.revokeWebSessionInternal, {
+        tokenHash,
+      });
+    }
+    return jsonResponse(
+      { ok: true },
+      200,
+      {
+        "Set-Cookie": `${ADMIN_COOKIE_NAME}=; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
+      }
+    );
+  }),
+});
+
+http.route({
+  path: "/admin/api/me",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    return jsonResponse({ admin: session });
+  }),
+});
+
+http.route({
+  path: "/admin/api/overview",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    const data = await ctx.runQuery(
+      internal.adminWebAuth.getWebAdminOverviewInternal,
+      {}
+    );
+    return jsonResponse(data);
+  }),
+});
+
+http.route({
+  path: "/admin/api/restaurants",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    const list = await ctx.runQuery(
+      internal.adminWebAuth.listWebAdminRestaurantsInternal,
+      {}
+    );
+    return jsonResponse(list);
+  }),
+});
+
+http.route({
+  path: "/admin/api/restaurants/review",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    try {
+      const body = (await request.json()) as {
+        restaurantId: Id<"restaurants">;
+        decision: "approved" | "rejected" | "suspended" | "pending";
+        notes?: string;
+      };
+      const updated = await ctx.runMutation(
+        internal.adminWebAuth.reviewWebAdminRestaurantInternal,
+        {
+          restaurantId: body.restaurantId,
+          decision: body.decision,
+          notes: body.notes,
+          adminUsername: session.username,
+        }
+      );
+      return jsonResponse({ ok: true, restaurant: updated });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Review failed." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
+  path: "/admin/api/escrow",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    const vault = await ctx.runQuery(
+      internal.adminWebAuth.getWebAdminEscrowInternal,
+      {}
+    );
+    return jsonResponse(vault);
+  }),
+});
+
+http.route({
+  path: "/admin/api/escrow/resolve",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    try {
+      const body = (await request.json()) as {
+        escrowId: Id<"escrow_holds">;
+        decision: "release_to_merchant" | "refund_customer" | "partial_split";
+        merchantShareMinor?: number;
+        notes: string;
+      };
+      const res = await ctx.runMutation(
+        internal.adminWebAuth.resolveWebAdminEscrowInternal,
+        {
+          escrowId: body.escrowId,
+          decision: body.decision,
+          merchantShareMinor: body.merchantShareMinor,
+          notes: body.notes,
+          adminUsername: session.username,
+        }
+      );
+      return jsonResponse({ ok: true, result: res });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Resolution failed." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
+  path: "/admin/api/orders",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    const list = await ctx.runQuery(
+      internal.adminWebAuth.listWebAdminOrdersInternal,
+      {}
+    );
+    return jsonResponse(list);
+  }),
+});
+
+http.route({
+  path: "/admin/api/users",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    const list = await ctx.runQuery(
+      internal.adminWebAuth.listWebAdminUsersInternal,
+      {}
+    );
+    return jsonResponse(list);
+  }),
+});
+
+http.route({
+  path: "/admin/api/users/status",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    try {
+      const body = (await request.json()) as {
+        profileId: Id<"profiles">;
+        status: "active" | "suspended";
+        reason?: string;
+      };
+      const res = await ctx.runMutation(
+        internal.adminWebAuth.updateWebAdminUserStatusInternal,
+        {
+          profileId: body.profileId,
+          status: body.status,
+          reason: body.reason,
+          adminUsername: session.username,
+        }
+      );
+      return jsonResponse({ ok: true, result: res });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Update failed." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
+  path: "/admin/api/governance",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    const data = await ctx.runQuery(
+      internal.adminWebAuth.getWebAdminGovernanceInternal,
+      {}
+    );
+    return jsonResponse(data);
+  }),
+});
+
+http.route({
+  path: "/admin/api/demo/clear",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    const res = await ctx.runMutation(
+      internal.seed.clearDevelopmentDemoData,
+      {}
+    );
+    return jsonResponse(res);
+  }),
+});
+
+http.route({
+  path: "/admin/api/change-password",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    try {
+      const body = (await request.json()) as {
+        currentPassword?: string;
+        newUsername?: string;
+        newPassword?: string;
+      };
+      if (!body.currentPassword || !body.newPassword || body.newPassword.length < 8) {
+        return jsonResponse(
+          { error: "Current password and a new password (min 8 chars) are required." },
+          400
+        );
+      }
+      const account = (await ctx.runQuery(
+        internal.adminWebAuth.getAccountByUsernameInternal,
+        { username: session.username }
+      )) as {
+        _id: Id<"admin_web_accounts">;
+        passwordSalt: string;
+        passwordHash: string;
+      } | null;
+      if (!account) return jsonResponse({ error: "Account not found." }, 404);
+      const checkHash = await pbkdf2HashHex(
+        body.currentPassword,
+        account.passwordSalt
+      );
+      if (!constantTimeEqual(checkHash, account.passwordHash)) {
+        return jsonResponse({ error: "Current password is incorrect." }, 401);
+      }
+      const newSalt = randomHex(16);
+      const newHash = await pbkdf2HashHex(body.newPassword, newSalt);
+      const updated = await ctx.runMutation(
+        internal.adminWebAuth.updateAdminPasswordInternal,
+        {
+          accountId: account._id,
+          newUsername: body.newUsername,
+          newSalt,
+          newHash,
+        }
+      );
+      return jsonResponse({ ok: true, ...updated });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Password update failed." },
+        400
+      );
+    }
+  }),
+});
 
 /**
  * Health check endpoint for uptime monitoring.

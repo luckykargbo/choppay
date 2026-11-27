@@ -110,7 +110,7 @@ export const getCustomerHomeData = query({
     const restaurantMap = new Map(approvedRestaurants.map((r) => [r._id, r]));
 
     const allFood = await ctx.db.query("food_items").collect();
-    const recommendedMeals = allFood
+    const eligibleFood = allFood
       .filter(
         (item) =>
           approvedIds.has(item.restaurantId) &&
@@ -118,13 +118,37 @@ export const getCustomerHomeData = query({
           !item.isSoldOut &&
           !item.isArchived
       )
-      .sort((a, b) => b.orderCount - a.orderCount)
-      .slice(0, 10)
-      .map((item) => ({
-        ...item,
-        restaurantName: restaurantMap.get(item.restaurantId)?.name ?? "",
-        restaurantCity: restaurantMap.get(item.restaurantId)?.city ?? "",
-      }));
+      .sort((a, b) => b.orderCount - a.orderCount || b.createdAt - a.createdAt);
+
+    // Round-robin interleave meals across all approved restaurants so customers
+    // always see diverse menus from multiple merchants on the homepage instead of one vendor.
+    const byRest = new Map<string, typeof eligibleFood>();
+    for (const item of eligibleFood) {
+      const key = String(item.restaurantId);
+      const list = byRest.get(key) ?? [];
+      list.push(item);
+      byRest.set(key, list);
+    }
+    const interleaved: typeof eligibleFood = [];
+    const buckets = Array.from(byRest.values());
+    let round = 0;
+    while (interleaved.length < 12) {
+      let addedAny = false;
+      for (const bucket of buckets) {
+        if (round < bucket.length && interleaved.length < 12) {
+          interleaved.push(bucket[round]);
+          addedAny = true;
+        }
+      }
+      if (!addedAny) break;
+      round++;
+    }
+
+    const recommendedMeals = interleaved.map((item) => ({
+      ...item,
+      restaurantName: restaurantMap.get(item.restaurantId)?.name ?? "",
+      restaurantCity: restaurantMap.get(item.restaurantId)?.city ?? "",
+    }));
 
     const now = Date.now();
     const activePromotions = (

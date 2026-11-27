@@ -337,3 +337,81 @@ export const seedDevelopmentData = internalMutation({
     };
   },
 });
+
+/**
+ * Cleanly removes ONLY development demo seed restaurants, menus, add-ons, tables,
+ * and demo owner profile (`isDemoSeed === true`). NEVER touches real user accounts,
+ * real restaurants (such as vektolux), real orders, or system categories.
+ */
+export const clearDevelopmentDemoData = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const demoRestaurants = (await ctx.db.query("restaurants").collect()).filter(
+      (r) => r.isDemoSeed === true
+    );
+    let deletedRestaurants = 0;
+    let deletedMeals = 0;
+    let deletedAddons = 0;
+    let deletedTables = 0;
+
+    for (const rest of demoRestaurants) {
+      const meals = await ctx.db
+        .query("food_items")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", rest._id))
+        .collect();
+      for (const m of meals) {
+        await ctx.db.delete(m._id);
+        deletedMeals++;
+      }
+
+      const addons = await ctx.db
+        .query("food_addons")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", rest._id))
+        .collect();
+      for (const a of addons) {
+        await ctx.db.delete(a._id);
+        deletedAddons++;
+      }
+
+      const tables = await ctx.db
+        .query("restaurant_tables")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", rest._id))
+        .collect();
+      for (const t of tables) {
+        await ctx.db.delete(t._id);
+        deletedTables++;
+      }
+
+      const locs = await ctx.db
+        .query("restaurant_locations")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", rest._id))
+        .collect();
+      for (const l of locs) await ctx.db.delete(l._id);
+
+      const staff = await ctx.db
+        .query("restaurant_staff")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", rest._id))
+        .collect();
+      for (const s of staff) await ctx.db.delete(s._id);
+
+      await ctx.db.delete(rest._id);
+      deletedRestaurants++;
+    }
+
+    const demoProfiles = (await ctx.db.query("profiles").collect()).filter(
+      (p) => p.isDemoSeed === true
+    );
+    for (const p of demoProfiles) {
+      await ctx.db.delete(p._id);
+    }
+
+    return {
+      cleared: true,
+      deletedRestaurants,
+      deletedMeals,
+      deletedAddons,
+      deletedTables,
+      deletedDemoProfiles: demoProfiles.length,
+    };
+  },
+});

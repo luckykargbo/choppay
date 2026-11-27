@@ -81,6 +81,8 @@ export const createOrderFromCart = mutation({
     }
 
     let subtotalMinor = 0;
+    let maxLeadTimeHours = 0;
+    let hasPreOrderOnlyItem = false;
     const snapshots = [];
 
     for (const ci of cartItems) {
@@ -95,6 +97,13 @@ export const createOrderFromCart = mutation({
         throw new ConvexError(
           `ITEM_UNAVAILABLE: "${food?.name ?? "Meal"}" is no longer available.`
         );
+      }
+
+      if (food.leadTimeHours && food.leadTimeHours > maxLeadTimeHours) {
+        maxLeadTimeHours = food.leadTimeHours;
+      }
+      if (food.isPreOrderOnly) {
+        hasPreOrderOnlyItem = true;
       }
 
       const addonsSnapshot = [];
@@ -126,6 +135,23 @@ export const createOrderFromCart = mutation({
       });
     }
 
+    // Enforce 1-3+ day pre-order lead time for custom / made-to-order dishes
+    if ((hasPreOrderOnlyItem || maxLeadTimeHours >= 24) && args.orderType !== "pre_order") {
+      throw new ConvexError(
+        `PRE_ORDER_REQUIRED: Selected food requires at least ${Math.ceil(maxLeadTimeHours / 24)} day(s) notice. Please select Pre-Order.`
+      );
+    }
+    if (args.orderType === "pre_order" && maxLeadTimeHours > 0) {
+      const minScheduled = now + maxLeadTimeHours * 60 * 60 * 1000;
+      if (!args.scheduledFor || args.scheduledFor < minScheduled) {
+        throw new ConvexError(
+          `LEAD_TIME_REQUIRED: This meal requires at least ${maxLeadTimeHours} hours (${(
+            maxLeadTimeHours / 24
+          ).toFixed(1)} days) preparation notice.`
+        );
+      }
+    }
+
     if (subtotalMinor < restaurant.minimumOrderMinor) {
       throw new ConvexError(
         `MINIMUM_ORDER: Minimum order is NLe ${(restaurant.minimumOrderMinor / 100).toFixed(2)}.`
@@ -133,7 +159,10 @@ export const createOrderFromCart = mutation({
     }
 
     const deliveryFeeMinor =
-      args.orderType === "delivery" ? restaurant.deliveryFeeMinor : 0;
+      args.orderType === "delivery" ||
+      (args.orderType === "pre_order" && Boolean(args.deliveryAddress?.trim()))
+        ? restaurant.deliveryFeeMinor
+        : 0;
     const serviceFeeMinor = Math.round(subtotalMinor * 0.02); // 2% transparent platform fee in integer minor units
 
     // Optional promotion validation
@@ -310,13 +339,30 @@ export const getOrderDetails = query({
       .query("payments")
       .withIndex("by_order", (q) => q.eq("orderId", order._id))
       .collect();
+    const rawEscrow = await ctx.db
+      .query("escrow_holds")
+      .withIndex("by_order", (q) => q.eq("orderId", order._id))
+      .unique();
+
+    // STRICT SECURITY: NEVER reveal the 6-digit deliveryConfirmationCode to vendors/staff!
+    const canSeeSecretCode =
+      order.customerProfileId === profile._id || profile.accountType === "admin";
+    const safeOrder = canSeeSecretCode
+      ? order
+      : { ...order, deliveryConfirmationCode: undefined };
+    const safeEscrow = rawEscrow
+      ? canSeeSecretCode
+        ? rawEscrow
+        : { ...rawEscrow, deliveryConfirmationCode: undefined }
+      : null;
 
     return {
-      order,
+      order: safeOrder,
       restaurant,
       items,
       statusHistory,
       payments,
+      escrow: safeEscrow,
     };
   },
 });
@@ -345,8 +391,10 @@ export const listRestaurantOrders = query({
           .query("order_items")
           .withIndex("by_order", (q) => q.eq("orderId", order._id))
           .collect();
+        // STRICT SECURITY: Redact customer's 6-digit secret delivery code from vendor order lists
         return {
           ...order,
+          deliveryConfirmationCode: undefined,
           customerName: customer?.fullName ?? "Customer",
           items,
         };

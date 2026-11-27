@@ -200,6 +200,8 @@ class FoodItemModel {
     this.restaurantCity,
     this.dietaryTags = const [],
     this.addons = const [],
+    this.leadTimeHours,
+    this.isPreOrderOnly = false,
   });
 
   final String id;
@@ -215,6 +217,8 @@ class FoodItemModel {
   final String? restaurantCity;
   final List<String> dietaryTags;
   final List<FoodAddonModel> addons;
+  final int? leadTimeHours;
+  final bool isPreOrderOnly;
 
   bool get canOrder => isAvailable && !isSoldOut;
 
@@ -236,6 +240,8 @@ class FoodItemModel {
               ?.map((e) => FoodAddonModel.fromJson(Map<String, dynamic>.from(e as Map)))
               .toList() ??
           const [],
+      leadTimeHours: (json['leadTimeHours'] as num?)?.toInt(),
+      isPreOrderOnly: json['isPreOrderOnly'] == true,
     );
   }
 }
@@ -245,6 +251,7 @@ class CartLineItem {
     required this.id,
     required this.foodItem,
     required this.quantity,
+    this.serverCartItemId,
     this.selectedAddons = const [],
     this.specialInstructions,
   });
@@ -252,6 +259,7 @@ class CartLineItem {
   final String id;
   final FoodItemModel foodItem;
   final int quantity;
+  final String? serverCartItemId;
   final List<FoodAddonModel> selectedAddons;
   final String? specialInstructions;
 
@@ -280,6 +288,8 @@ class OrderModel {
     this.deliveryAddress,
     this.scheduledFor,
     this.customerName,
+    this.deliveryConfirmationCode,
+    this.escrowStatus,
     this.items = const [],
   });
 
@@ -299,6 +309,8 @@ class OrderModel {
   final String? deliveryAddress;
   final int? scheduledFor;
   final String? customerName;
+  final String? deliveryConfirmationCode;
+  final String? escrowStatus;
   final List<Map<String, dynamic>> items;
 
   factory OrderModel.fromJson(Map<String, dynamic> json) {
@@ -319,6 +331,8 @@ class OrderModel {
       deliveryAddress: json['deliveryAddress']?.toString(),
       scheduledFor: (json['scheduledFor'] as num?)?.toInt(),
       customerName: json['customerName']?.toString(),
+      deliveryConfirmationCode: json['deliveryConfirmationCode']?.toString(),
+      escrowStatus: json['escrowStatus']?.toString(),
       items: (json['items'] as List?)
               ?.map((e) => Map<String, dynamic>.from(e as Map))
               .toList() ??

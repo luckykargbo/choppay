@@ -43,6 +43,60 @@ http.route({
 });
 
 /**
+ * Branded Monime Hosted Checkout return landing page (prevents dead domain redirects).
+ * Never marks payments settled — instructs customer to return to ChopPay where
+ * the server-side webhook / Monime GET check verifies settlement and issues their 6-digit escrow code.
+ */
+http.route({
+  path: "/payments/return",
+  method: "GET",
+  handler: httpAction(async (_ctx, request) => {
+    const url = new URL(request.url);
+    const status = (url.searchParams.get("status") ?? "submitted").toLowerCase();
+    const ref = url.searchParams.get("ref") ?? "";
+    const isCancelled = status === "cancelled" || status === "cancel";
+    const title = isCancelled
+      ? "Payment Cancelled"
+      : "Payment Submitted to Monime";
+    const subtitle = isCancelled
+      ? "No funds were settled. Return to the ChopPay app if you would like to retry."
+      : "Return to the ChopPay app now — your payment is being verified securely and your 6-digit ChopPay Escrow Delivery Code will appear on your order screen.";
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ChopPay Sierra Leone — ${title}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#F7FAF7; color:#17221B; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; padding:20px; }
+  .card { background:#fff; border:1px solid #E5EDE6; border-radius:20px; max-width:420px; width:100%; padding:28px; text-align:center; box-shadow:0 8px 24px rgba(8,107,50,0.08); }
+  .badge { display:inline-block; padding:6px 14px; border-radius:999px; font-weight:700; font-size:12px; background:${isCancelled ? "#FEECEC" : "#EAF6ED"}; color:${isCancelled ? "#B42318" : "#086B32"}; margin-bottom:14px; }
+  h1 { margin:0 0 10px; font-size:22px; color:#086B32; }
+  p { margin:0 0 18px; font-size:14.5px; line-height:1.5; color:#4A5850; }
+  .ref { font-family:monospace; background:#F7FAF7; border:1px solid #E5EDE6; border-radius:10px; padding:8px 12px; font-size:13px; margin-bottom:18px; }
+  .hint { font-size:13px; font-weight:600; color:#008751; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">ChopPay Sierra Leone</div>
+    <h1>${title}</h1>
+    <p>${subtitle}</p>
+    ${ref ? `<div class="ref">Reference: ${ref.replace(/[<>&"']/g, "")}</div>` : ""}
+    <div class="hint">You may close this browser tab and return to the ChopPay mobile app.</div>
+  </div>
+</body>
+</html>`;
+
+    return new Response(html, {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }),
+});
+
+/**
  * Verified Monime Webhook Receiver (official docs.monime.io specification).
  *
  * Official Monime Header Format:

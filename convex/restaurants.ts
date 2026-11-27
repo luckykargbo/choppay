@@ -274,6 +274,14 @@ export const updateRestaurantSettings = mutation({
     estimatedDeliveryMinutes: v.optional(v.number()),
     logoUrl: v.optional(v.string()),
     coverImageUrl: v.optional(v.string()),
+    vendorType: v.optional(
+      v.union(
+        v.literal("restaurant"),
+        v.literal("home_chef"),
+        v.literal("caterer"),
+        v.literal("food_company")
+      )
+    ),
   },
   handler: async (ctx, args) => {
     const { profile } = await requireRestaurantPermission(
@@ -421,6 +429,8 @@ export const upsertFoodItem = mutation({
     isAvailable: v.boolean(),
     isSoldOut: v.boolean(),
     preparationMinutes: v.optional(v.number()),
+    leadTimeHours: v.optional(v.number()),
+    isPreOrderOnly: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     await requireRestaurantPermission(ctx, args.restaurantId, "canManageMenu");
@@ -473,6 +483,8 @@ export const upsertFoodItem = mutation({
         isAvailable: args.isAvailable,
         isSoldOut: args.isSoldOut,
         preparationMinutes: args.preparationMinutes,
+        leadTimeHours: args.leadTimeHours,
+        isPreOrderOnly: args.isPreOrderOnly,
         updatedAt: now,
       });
       return args.foodItemId;
@@ -493,6 +505,8 @@ export const upsertFoodItem = mutation({
       isSoldOut: args.isSoldOut,
       isArchived: false,
       preparationMinutes: args.preparationMinutes ?? 20,
+      leadTimeHours: args.leadTimeHours,
+      isPreOrderOnly: args.isPreOrderOnly,
       orderCount: 0,
       createdAt: now,
       updatedAt: now,

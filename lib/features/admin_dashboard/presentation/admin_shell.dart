@@ -448,10 +448,11 @@ class _AdminLedgerAndRiskTabState
         future: Future.wait([
           repo.getAdminTransactionsLedger(statusFilter: _filter),
           repo.detectSuspiciousTransactionsForAdmin(),
+          repo.getAdminEscrowVault(),
         ]),
         builder: (ctx, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
-            return const ChopPayLoadingView(message: 'Loading financial ledger...');
+            return const ChopPayLoadingView(message: 'Loading financial ledger & escrow vault...');
           }
           if (snap.hasError) {
             return ChopPayErrorState(
@@ -465,6 +466,12 @@ class _AdminLedgerAndRiskTabState
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
           final alerts = (snap.data![1] as List<Map<String, dynamic>>);
+          final vault = Map<String, dynamic>.from(snap.data![2] as Map);
+          final vaultSummary =
+              Map<String, dynamic>.from(vault['summary'] as Map? ?? {});
+          final escrows = (vault['escrows'] as List? ?? [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
 
           return RefreshIndicator(
             color: ChopPayColors.primaryGreen,
@@ -472,6 +479,168 @@ class _AdminLedgerAndRiskTabState
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                // ChopPay Escrow Vault Card (Admin Holds All Escrow Funds Until Delivery Code Release)
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: ChopPayColors.darkGreen,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'ChopPay Escrow Vault (Held Funds)',
+                        style: TextStyle(
+                          color: ChopPayColors.white,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 6,
+                        children: [
+                          Text(
+                            'Locked in Vault: ${AppConstants.formatMoney((vaultSummary['totalVaultLockedMinor'] as num? ?? 0).toInt())}',
+                            style: const TextStyle(
+                              color: ChopPayColors.white,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            'Released: ${AppConstants.formatMoney((vaultSummary['totalReleasedMinor'] as num? ?? 0).toInt())}',
+                            style: const TextStyle(color: ChopPayColors.white),
+                          ),
+                          Text(
+                            'Platform Fees: ${AppConstants.formatMoney((vaultSummary['totalPlatformFeesMinor'] as num? ?? 0).toInt())}',
+                            style: const TextStyle(color: ChopPayColors.white),
+                          ),
+                          Text(
+                            'Active Disputes: ${vaultSummary['disputedCount'] ?? 0}',
+                            style: const TextStyle(
+                              color: Colors.amberAccent,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                if (escrows.isNotEmpty) ...[
+                  Text('Active & Recent Escrow Holds (${escrows.length})',
+                      style: Theme.of(context).textTheme.titleSmall),
+                  const SizedBox(height: 8),
+                  ...escrows.take(10).map((e) {
+                    final st = (e['status'] ?? '').toString();
+                    final gross = (e['grossAmountMinor'] as num? ?? 0).toInt();
+                    final canResolve = st == 'held' ||
+                        st == 'delivery_proof_submitted' ||
+                        st == 'disputed';
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        tileColor: ChopPayColors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: const BorderSide(color: ChopPayColors.border),
+                        ),
+                        title: Text(
+                          '${e['escrowCode']} • ${AppConstants.formatMoney(gross)}',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        subtitle: Text(
+                          '${e['restaurantName']} • ${e['orderReference']} (${st.replaceAll('_', ' ')})',
+                        ),
+                        trailing: canResolve
+                            ? TextButton(
+                                onPressed: () async {
+                                  String decision = 'release_to_merchant';
+                                  final notesCtrl = TextEditingController();
+                                  final ok = await showDialog<bool>(
+                                    context: context,
+                                    builder: (rCtx) => StatefulBuilder(
+                                      builder: (_, setModal) => AlertDialog(
+                                        title: Text('Resolve ${e['escrowCode']}'),
+                                        content: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            DropdownButtonFormField<String>(
+                                              initialValue: decision,
+                                              decoration: const InputDecoration(
+                                                labelText: 'Admin Decision',
+                                              ),
+                                              items: const [
+                                                DropdownMenuItem(
+                                                  value: 'release_to_merchant',
+                                                  child: Text('Release 100% to Vendor'),
+                                                ),
+                                                DropdownMenuItem(
+                                                  value: 'partial_split',
+                                                  child: Text('80% Vendor / 20% Customer'),
+                                                ),
+                                                DropdownMenuItem(
+                                                  value: 'refund_customer',
+                                                  child: Text('Refund 100% to Customer'),
+                                                ),
+                                              ],
+                                              onChanged: (v) {
+                                                if (v != null) {
+                                                  setModal(() => decision = v);
+                                                }
+                                              },
+                                            ),
+                                            const SizedBox(height: 10),
+                                            TextField(
+                                              controller: notesCtrl,
+                                              decoration: const InputDecoration(
+                                                labelText: 'Admin Resolution Notes *',
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () =>
+                                                Navigator.pop(rCtx, false),
+                                            child: const Text('Cancel'),
+                                          ),
+                                          ElevatedButton(
+                                            onPressed: () =>
+                                                Navigator.pop(rCtx, true),
+                                            child: const Text('Apply Decision'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                  if (ok == true &&
+                                      notesCtrl.text.trim().length >= 4) {
+                                    await repo.resolveEscrowDisputeByAdmin(
+                                      escrowId: e['_id'].toString(),
+                                      decision: decision,
+                                      notes: notesCtrl.text.trim(),
+                                    );
+                                    if (mounted) setState(() {});
+                                  }
+                                },
+                                child: const Text('Resolve'),
+                              )
+                            : ChopPayStatusBadge(
+                                label: st.toUpperCase(),
+                                isPositive: st == 'released',
+                                isError: st == 'refunded',
+                              ),
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 14),
+                ],
+
                 // Financial Ledger Summary Card
                 Container(
                   padding: const EdgeInsets.all(14),

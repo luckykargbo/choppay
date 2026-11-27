@@ -21,8 +21,25 @@ class CartState {
   int get subtotalMinor => items.fold(0, (sum, i) => sum + i.lineTotalMinor);
   int get serviceFeeMinor => (subtotalMinor * 2) ~/ 100; // 2% in integer minor units
 
-  int totalMinor({required String orderType, int discountMinor = 0}) {
-    final delivery = orderType == 'delivery' ? deliveryFeeMinor : 0;
+  int get maxLeadTimeHours => items.fold<int>(
+        0,
+        (maxVal, line) => (line.foodItem.leadTimeHours ?? 0) > maxVal
+            ? (line.foodItem.leadTimeHours ?? 0)
+            : maxVal,
+      );
+
+  bool get requiresPreOrder =>
+      maxLeadTimeHours >= 24 || items.any((i) => i.foodItem.isPreOrderOnly);
+
+  int totalMinor({
+    required String orderType,
+    bool preOrderHasDelivery = false,
+    int discountMinor = 0,
+  }) {
+    final delivery =
+        (orderType == 'delivery' || (orderType == 'pre_order' && preOrderHasDelivery))
+            ? deliveryFeeMinor
+            : 0;
     final raw = subtotalMinor + delivery + serviceFeeMinor - discountMinor;
     return raw < 0 ? 0 : raw;
   }
@@ -38,9 +55,8 @@ class CartNotifier extends StateNotifier<CartState> {
   final ChopPayRepository _repo;
   final _uuid = const Uuid();
 
-  /// Adds an item while strictly enforcing single-restaurant cart integrity.
-  /// Returns `false` if items from another restaurant are currently in the cart
-  /// and `replaceExisting` is false, so the UI can ask the customer explicitly.
+  /// Adds an item while strictly enforcing single-restaurant cart integrity
+  /// and persisting the authoritative Convex server `cartItemId`.
   Future<bool> addItem({
     required String restaurantId,
     required String restaurantName,
@@ -60,8 +76,9 @@ class CartNotifier extends StateNotifier<CartState> {
       state = const CartState();
     }
 
+    String? serverCartItemId;
     if (_repo.isBackendConnected) {
-      await _repo.addToCart(
+      serverCartItemId = await _repo.addToCart(
         restaurantId: restaurantId,
         foodItemId: foodItem.id,
         quantity: quantity,
@@ -76,7 +93,8 @@ class CartNotifier extends StateNotifier<CartState> {
     final updated = List<CartLineItem>.from(state.items);
     updated.add(
       CartLineItem(
-        id: _uuid.v4(),
+        id: serverCartItemId ?? _uuid.v4(),
+        serverCartItemId: serverCartItemId,
         foodItem: foodItem,
         quantity: quantity,
         selectedAddons: selectedAddons,
@@ -93,16 +111,28 @@ class CartNotifier extends StateNotifier<CartState> {
     return true;
   }
 
-  void updateQuantity(String lineItemId, int newQuantity) {
+  /// Syncs quantity edits with Convex Cloud `cart:updateCartItemQuantity` so checkout
+  /// always matches the exact customer cart.
+  Future<void> updateQuantity(String lineItemId, int newQuantity) async {
     if (newQuantity <= 0) {
-      removeItem(lineItemId);
+      await removeItem(lineItemId);
       return;
     }
+
+    CartLineItem? target;
+    for (final item in state.items) {
+      if (item.id == lineItemId) {
+        target = item;
+        break;
+      }
+    }
+
     final updated = state.items
         .map(
           (i) => i.id == lineItemId
               ? CartLineItem(
                   id: i.id,
+                  serverCartItemId: i.serverCartItemId,
                   foodItem: i.foodItem,
                   quantity: newQuantity,
                   selectedAddons: i.selectedAddons,
@@ -117,9 +147,26 @@ class CartNotifier extends StateNotifier<CartState> {
       deliveryFeeMinor: state.deliveryFeeMinor,
       items: updated,
     );
+
+    if (_repo.isBackendConnected && target?.serverCartItemId != null) {
+      try {
+        await _repo.updateServerCartItemQuantity(
+          cartItemId: target!.serverCartItemId!,
+          quantity: newQuantity,
+        );
+      } catch (_) {}
+    }
   }
 
-  void removeItem(String lineItemId) {
+  Future<void> removeItem(String lineItemId) async {
+    CartLineItem? target;
+    for (final item in state.items) {
+      if (item.id == lineItemId) {
+        target = item;
+        break;
+      }
+    }
+
     final updated = state.items.where((i) => i.id != lineItemId).toList();
     if (updated.isEmpty) {
       state = const CartState();
@@ -131,9 +178,23 @@ class CartNotifier extends StateNotifier<CartState> {
         items: updated,
       );
     }
+
+    if (_repo.isBackendConnected && target?.serverCartItemId != null) {
+      try {
+        await _repo.updateServerCartItemQuantity(
+          cartItemId: target!.serverCartItemId!,
+          quantity: 0,
+        );
+      } catch (_) {}
+    }
   }
 
-  void clear() {
+  Future<void> clear({bool syncServer = true}) async {
     state = const CartState();
+    if (syncServer && _repo.isBackendConnected) {
+      try {
+        await _repo.clearServerCart();
+      } catch (_) {}
+    }
   }
 }

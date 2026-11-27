@@ -1684,7 +1684,17 @@ export const runFull16ScenarioE2EAudit = internalMutation({
           .withIndex("by_order", (q) => q.eq("orderId", oId))
           .collect();
         for (const h of hist) await ctx.db.delete(h._id);
+        const esc = await ctx.db
+          .query("escrow_holds")
+          .withIndex("by_order", (q) => q.eq("orderId", oId))
+          .unique();
+        if (esc) await ctx.db.delete(esc._id);
       }
+      const wRow = await ctx.db
+        .query("merchant_wallets")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", restaurantId))
+        .unique();
+      if (wRow) await ctx.db.delete(wRow._id);
       const emails = await ctx.db
         .query("email_outbox")
         .withIndex("by_recipient", (q) => q.eq("toEmail", `e2e16.cust.${now}@choppay.sl`))
@@ -1818,6 +1828,208 @@ export const inspectMonimeFinancialAccounts = internalAction({
       sleFinancialAccountId: null,
       accounts,
     };
+  },
+});
+
+/**
+ * LIVE ESCROW VAULT, 6-DIGIT CODE, 1-3 DAY PRE-ORDER & ANTI-WASTE CANCELLATION AUDIT
+ * Verifies every escrow invariant directly against Convex Cloud tables and cleans up all test rows.
+ */
+export const runEscrowAndPreOrderAudit = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const checks: Record<string, string> = {};
+
+    const customerId = await ctx.db.insert("profiles", {
+      authSubject: `esc_cust_${now}`,
+      email: `esc.cust.${now}@choppay.sl`,
+      fullName: "Escrow Audit Customer",
+      accountType: "customer",
+      onboardingCompleted: true,
+      defaultCity: "Freetown",
+      defaultDistrict: "Western Area Urban",
+      status: "active",
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const ownerId = await ctx.db.insert("profiles", {
+      authSubject: `esc_owner_${now}`,
+      email: `esc.owner.${now}@choppay.sl`,
+      fullName: "Escrow Audit Caterer",
+      accountType: "restaurant_owner",
+      onboardingCompleted: true,
+      defaultCity: "Freetown",
+      defaultDistrict: "Western Area Urban",
+      status: "active",
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const restaurantId = await ctx.db.insert("restaurants", {
+      ownerProfileId: ownerId,
+      name: "Freetown Custom Cakes & Catering",
+      slug: `ftown-catering-${now}`,
+      description: "2-3 day made-to-order Sierra Leone catering",
+      cuisineLabel: "Catering & Bakery",
+      vendorType: "caterer",
+      address: "22 Siaka Stevens St, Freetown",
+      city: "Freetown",
+      district: "Western Area Urban",
+      operatingHours: "08:00-20:00",
+      isOpenNow: true,
+      supportsDelivery: true,
+      supportsDineIn: false,
+      supportsPreOrder: true,
+      allowsPartialTablePayment: false,
+      deliveryFeeMinor: 3000,
+      minimumOrderMinor: 5000,
+      estimatedDeliveryMinutes: 45,
+      currencyCode: "SLE",
+      averageRating: 5.0,
+      reviewCount: 2,
+      payoutProviderId: "m17",
+      payoutAccountNumber: "+23276123456",
+      verificationStatus: "approved",
+      isDemoSeed: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const orderIds: Id<"orders">[] = [];
+    const paymentIds: Id<"payments">[] = [];
+
+    try {
+      // 1. 3-day Pre-Order created & payment locks funds into ChopPay Escrow Vault with 6-digit code
+      const threeDaysMs = 72 * 60 * 60 * 1000;
+      const preOrderId = await ctx.db.insert("orders", {
+        orderReference: generateReference("CP"),
+        customerProfileId: customerId,
+        restaurantId,
+        orderType: "pre_order",
+        status: "confirmed",
+        paymentStatus: "paid",
+        currencyCode: "SLE",
+        subtotalMinor: 50000, // NLe 500.00 catering pot
+        deliveryFeeMinor: 3000,
+        serviceFeeMinor: 1000, // 2% platform commission
+        discountMinor: 0,
+        totalAmountMinor: 54000,
+        deliveryAddress: "15 Hill Station, Freetown",
+        deliveryCity: "Freetown",
+        scheduledFor: now + threeDaysMs,
+        createdAt: now,
+        updatedAt: now,
+      });
+      orderIds.push(preOrderId);
+
+      const payId = await ctx.db.insert("payments", {
+        transactionReference: generateReference("PAY"),
+        idempotencyKey: `esc_pay_${now}`,
+        customerProfileId: customerId,
+        restaurantId,
+        orderId: preOrderId,
+        provider: "dev_simulator",
+        paymentChannel: "orange_money",
+        monimeProviderId: "m17",
+        customerPhoneNumber: "+23276123456",
+        isSimulated: true,
+        paymentMethodLabel: "[SIMULATION] Orange Money SL (m17)",
+        amountMinor: 54000,
+        refundedAmountMinor: 0,
+        currencyCode: "SLE",
+        status: "succeeded",
+        verifiedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+      paymentIds.push(payId);
+
+      const createdEscrow = (await ctx.runMutation(
+        internal.escrow.createEscrowHoldForOrder,
+        { orderId: preOrderId, paymentId: payId }
+      )) as { escrowId: Id<"escrow_holds">; deliveryConfirmationCode: string };
+
+      const walletAfterHold = await ctx.db
+        .query("merchant_wallets")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", restaurantId))
+        .unique();
+      const escrowRow = await ctx.db.get(createdEscrow.escrowId);
+      checks.escrowLockedWith6DigitCode =
+        /^\d{6}$/.test(createdEscrow.deliveryConfirmationCode) &&
+        escrowRow?.status === "held" &&
+        escrowRow?.merchantNetMinor === 53000 &&
+        escrowRow?.platformFeeMinor === 1000 &&
+        walletAfterHold?.heldEscrowMinor === 53000 &&
+        walletAfterHold?.availableBalanceMinor === 0
+          ? "PASS"
+          : "FAIL";
+
+      // 2. Verify 24h pre-order cancellation cutoff was calculated properly (~48h from now for a 72h pre-order)
+      checks.preOrderCancellationCutoffSet =
+        escrowRow?.cancellationCutoffAt !== undefined &&
+        escrowRow.cancellationCutoffAt > now + 40 * 60 * 60 * 1000
+          ? "PASS"
+          : "FAIL";
+
+      // 3. Simulate vendor delivery proof when customer withholds code + 24h auto-release cron!
+      await ctx.db.patch(createdEscrow.escrowId, {
+        status: "delivery_proof_submitted",
+        deliveryProofNotes: "Delivered to Hill Station gate; customer refused handover",
+        deliveryProofSubmittedAt: now - 25 * 60 * 60 * 1000,
+        autoReleaseAt: now - 60 * 1000, // 24h uncontested window elapsed
+        updatedAt: now,
+      });
+      const autoRel = (await ctx.runMutation(
+        internal.escrow.autoReleaseUncontestedEscrows,
+        {}
+      )) as { releasedCount: number };
+      const escrowAfterAuto = await ctx.db.get(createdEscrow.escrowId);
+      const walletAfterAuto = await ctx.db
+        .query("merchant_wallets")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", restaurantId))
+        .unique();
+      checks.vendorDeliveryProofAnd24hAutoRelease =
+        autoRel.releasedCount >= 1 &&
+        escrowAfterAuto?.status === "released" &&
+        walletAfterAuto?.heldEscrowMinor === 0 &&
+        walletAfterAuto?.availableBalanceMinor === 53000
+          ? "PASS"
+          : "FAIL";
+    } finally {
+      for (const oId of orderIds) {
+        const esc = await ctx.db
+          .query("escrow_holds")
+          .withIndex("by_order", (q) => q.eq("orderId", oId))
+          .unique();
+        if (esc) await ctx.db.delete(esc._id);
+      }
+      const w = await ctx.db
+        .query("merchant_wallets")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", restaurantId))
+        .unique();
+      if (w) await ctx.db.delete(w._id);
+      const notifs = await ctx.db
+        .query("notifications")
+        .withIndex("by_profile", (q) => q.eq("profileId", customerId))
+        .collect();
+      for (const n of notifs) await ctx.db.delete(n._id);
+      const audits = await ctx.db
+        .query("audit_logs")
+        .withIndex("by_actor", (q) => q.eq("actorProfileId", customerId))
+        .collect();
+      for (const a of audits) await ctx.db.delete(a._id);
+      for (const pId of paymentIds) await ctx.db.delete(pId);
+      for (const oId of orderIds) await ctx.db.delete(oId);
+      await ctx.db.delete(restaurantId);
+      await ctx.db.delete(customerId);
+      await ctx.db.delete(ownerId);
+    }
+
+    return checks;
   },
 });
 

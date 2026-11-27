@@ -16,6 +16,8 @@ export const EMAIL_TEMPLATE_UNION = v.union(
   v.literal("refund_notification"),
   v.literal("restaurant_onboarding"),
   v.literal("restaurant_approval"),
+  v.literal("escrow_released"),
+  v.literal("escrow_dispute"),
   v.literal("staff_invitation"),
   v.literal("account_alert")
 );

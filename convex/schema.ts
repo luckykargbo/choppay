@@ -129,6 +129,16 @@ export default defineSchema({
     verifiedByProfileId: v.optional(v.id("profiles")),
     verifiedAt: v.optional(v.number()),
     restaurantQrToken: v.optional(v.string()), // Restaurant-level QR token (lets dine-in customers pick a table)
+    vendorType: v.optional(
+      v.union(
+        v.literal("restaurant"),
+        v.literal("home_chef"),
+        v.literal("caterer"),
+        v.literal("food_company")
+      )
+    ),
+    payoutProviderId: v.optional(v.union(v.literal("m17"), v.literal("m13"))), // Orange Money m17 or Q Money m13
+    payoutAccountNumber: v.optional(v.string()), // Validated Sierra Leone +232 wallet for escrow payouts
     isDemoSeed: v.optional(v.boolean()),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -229,6 +239,8 @@ export default defineSchema({
     isSoldOut: v.boolean(),
     isArchived: v.boolean(),
     preparationMinutes: v.optional(v.number()),
+    leadTimeHours: v.optional(v.number()), // e.g. 48 or 72 for 2-3 day pre-order / custom dishes
+    isPreOrderOnly: v.optional(v.boolean()),
     orderCount: v.number(),
     isDemoSeed: v.optional(v.boolean()),
     createdAt: v.number(),
@@ -434,6 +446,19 @@ export default defineSchema({
     rejectionReason: v.optional(v.string()),
     cancellationReason: v.optional(v.string()),
     estimatedReadyAt: v.optional(v.number()),
+    // ChopPay Escrow & 6-Digit Secret Delivery Confirmation Code
+    deliveryConfirmationCode: v.optional(v.string()), // Shown ONLY to customer & admin; entered by vendor on delivery
+    escrowStatus: v.optional(
+      v.union(
+        v.literal("unpaid"),
+        v.literal("held"),
+        v.literal("delivery_proof_submitted"),
+        v.literal("released"),
+        v.literal("disputed"),
+        v.literal("refunded")
+      )
+    ),
+    deliveryConfirmedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -824,6 +849,8 @@ export default defineSchema({
       v.literal("refund_notification"),
       v.literal("restaurant_onboarding"),
       v.literal("restaurant_approval"),
+      v.literal("escrow_released"),
+      v.literal("escrow_dispute"),
       v.literal("staff_invitation"),
       v.literal("account_alert")
     ),
@@ -856,4 +883,83 @@ export default defineSchema({
     count: v.number(),
     updatedAt: v.number(),
   }).index("by_bucket_key", ["bucketKey"]),
+
+  // 39. ChopPay Escrow Vault Holds (Locks verified order funds until customer's 6-digit delivery code is confirmed)
+  escrow_holds: defineTable({
+    escrowCode: v.string(), // Unique ESC-... reference
+    orderId: v.id("orders"),
+    paymentId: v.id("payments"),
+    restaurantId: v.id("restaurants"),
+    customerProfileId: v.id("profiles"),
+    currencyCode: v.string(), // "SLE"
+    grossAmountMinor: v.number(),
+    platformFeeMinor: v.number(),
+    merchantNetMinor: v.number(),
+    status: v.union(
+      v.literal("held"),
+      v.literal("delivery_proof_submitted"),
+      v.literal("released"),
+      v.literal("disputed"),
+      v.literal("refunded")
+    ),
+    deliveryConfirmationCode: v.string(), // Secret 6-digit code shared ONLY with customer
+    failedCodeAttempts: v.number(),
+    expectedDeliveryAt: v.optional(v.number()), // Supports multi-day / 2-3+ day pre-orders
+    cancellationCutoffAt: v.optional(v.number()), // Free cancel allowed only before this time & before "preparing"
+    deliveryProofStorageId: v.optional(v.id("_storage")),
+    deliveryProofUrl: v.optional(v.string()),
+    deliveryProofNotes: v.optional(v.string()),
+    deliveryProofSubmittedAt: v.optional(v.number()),
+    autoReleaseAt: v.optional(v.number()), // 24h post-proof auto-release if customer does not dispute
+    customerRefundedMinor: v.optional(v.number()), // Supports partial split settlements (e.g. 80/20 late cancel)
+    heldAt: v.number(),
+    releasedAt: v.optional(v.number()),
+    confirmedByProfileId: v.optional(v.id("profiles")),
+    disputeReason: v.optional(v.string()),
+    disputedAt: v.optional(v.number()),
+    resolvedByAdminId: v.optional(v.id("profiles")),
+    resolutionNotes: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_escrow_code", ["escrowCode"])
+    .index("by_order", ["orderId"])
+    .index("by_payment", ["paymentId"])
+    .index("by_restaurant", ["restaurantId"])
+    .index("by_customer", ["customerProfileId"])
+    .index("by_status", ["status"]),
+
+  // 40. Per-Merchant Escrow & Available Payout Wallets (Integer Minor Units)
+  merchant_wallets: defineTable({
+    restaurantId: v.id("restaurants"),
+    currencyCode: v.string(), // "SLE"
+    heldEscrowMinor: v.number(), // Locked in ChopPay Escrow pending 6-digit code handover
+    availableBalanceMinor: v.number(), // Released & withdrawable to vendor MoMo wallet
+    totalReleasedMinor: v.number(),
+    totalPaidOutMinor: v.number(),
+    updatedAt: v.number(),
+  }).index("by_restaurant", ["restaurantId"]),
+
+  // 41. Merchant Escrow Withdrawal / Payout Requests (Orange Money m17 / Q Money m13)
+  merchant_payouts: defineTable({
+    payoutReference: v.string(), // POUT-...
+    restaurantId: v.id("restaurants"),
+    requestedByProfileId: v.id("profiles"),
+    amountMinor: v.number(),
+    currencyCode: v.string(), // "SLE"
+    destinationProviderId: v.union(v.literal("m17"), v.literal("m13")),
+    destinationPhoneNumber: v.string(), // E.164 +232XXXXXXXX
+    providerPayoutId: v.optional(v.string()),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("processing"),
+      v.literal("succeeded"),
+      v.literal("failed")
+    ),
+    failureReason: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_restaurant", ["restaurantId"])
+    .index("by_status", ["status"]),
 });

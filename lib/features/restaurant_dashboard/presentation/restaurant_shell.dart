@@ -360,12 +360,143 @@ class _RestaurantOrdersTabState extends ConsumerState<_RestaurantOrdersTab> {
                             child: Text(o.orderType == 'delivery' ? 'Dispatch' : 'Ready'),
                           ),
                         if (o.status == 'out_for_delivery' ||
-                            o.status == 'ready_for_collection')
-                          ElevatedButton(
-                            style: ElevatedButton.styleFrom(minimumSize: const Size(110, 36)),
-                            onPressed: () => _transition(o.id, 'completed'),
-                            child: const Text('Complete'),
+                            o.status == 'ready_for_collection' ||
+                            (o.paymentStatus == 'paid' &&
+                                o.status != 'completed' &&
+                                o.status != 'cancelled' &&
+                                o.status != 'rejected')) ...[
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(minimumSize: const Size(150, 36)),
+                            icon: const Icon(Icons.verified_rounded, size: 16),
+                            onPressed: () async {
+                              final codeCtrl = TextEditingController();
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (dCtx) => AlertDialog(
+                                  title: const Text('Enter Customer 6-Digit Code'),
+                                  content: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        'Ask ${o.customerName ?? 'the customer'} for their secret 6-digit ChopPay Escrow code upon food handover to release your funds immediately.',
+                                        style: Theme.of(dCtx).textTheme.bodySmall,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      TextField(
+                                        controller: codeCtrl,
+                                        keyboardType: TextInputType.number,
+                                        maxLength: 6,
+                                        decoration: const InputDecoration(
+                                          labelText: '6-Digit Delivery Code *',
+                                          hintText: 'e.g. 482917',
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(dCtx, false),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    ElevatedButton(
+                                      onPressed: () => Navigator.pop(dCtx, true),
+                                      child: const Text('Verify & Release Funds'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (ok == true && codeCtrl.text.trim().length == 6) {
+                                try {
+                                  await repo.confirmDeliveryWithCode(
+                                    orderId: o.id,
+                                    confirmationCode: codeCtrl.text.trim(),
+                                  );
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Delivery confirmed! Escrow funds released to your ChopPay wallet.',
+                                      ),
+                                    ),
+                                  );
+                                  setState(() {});
+                                } catch (e) {
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              }
+                            },
+                            label: const Text('Enter Delivery Code'),
                           ),
+                          if (o.status == 'out_for_delivery' ||
+                              o.status == 'ready_for_collection')
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(minimumSize: const Size(150, 36)),
+                              icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                              onPressed: () async {
+                                final noteCtrl = TextEditingController();
+                                final ok = await showDialog<bool>(
+                                  context: context,
+                                  builder: (pCtx) => AlertDialog(
+                                    title: const Text('Submit Delivery Proof'),
+                                    content: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          'Customer refused food or withheld the 6-digit code? Record delivery proof to protect your payout (auto-releases in 24h if no valid defect is proven).',
+                                          style: Theme.of(pCtx).textTheme.bodySmall,
+                                        ),
+                                        const SizedBox(height: 10),
+                                        TextField(
+                                          controller: noteCtrl,
+                                          maxLines: 3,
+                                          decoration: const InputDecoration(
+                                            labelText: 'Delivery Proof Notes *',
+                                            hintText: 'Arrived at address on time; food delivered fresh...',
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(pCtx, false),
+                                        child: const Text('Cancel'),
+                                      ),
+                                      ElevatedButton(
+                                        onPressed: () => Navigator.pop(pCtx, true),
+                                        child: const Text('Submit Proof'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (ok == true && noteCtrl.text.trim().length >= 6) {
+                                  try {
+                                    await repo.submitDeliveryProofByVendor(
+                                      orderId: o.id,
+                                      notes: noteCtrl.text.trim(),
+                                    );
+                                    if (!mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Delivery proof submitted — 24h vendor protection timer started.',
+                                        ),
+                                      ),
+                                    );
+                                    setState(() {});
+                                  } catch (e) {
+                                    if (!mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
+                                    );
+                                  }
+                                }
+                              },
+                              label: const Text('Submit Proof'),
+                            ),
+                        ],
                       ],
                     ),
                   ],
@@ -442,6 +573,7 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
       text: existing != null ? (existing.priceMinor / 100).toStringAsFixed(2) : '',
     );
     String category = existing?.categoryName ?? 'Rice & Local';
+    int leadTimeHours = existing?.leadTimeHours ?? 0;
     String? uploadedStorageId;
     bool removeExistingImage = false;
     bool isUploading = false;
@@ -522,6 +654,24 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
                       labelText: 'Price (NLe) *',
                       prefixText: 'NLe ',
                     ),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<int>(
+                    initialValue: const [0, 24, 48, 72].contains(leadTimeHours)
+                        ? leadTimeHours
+                        : 0,
+                    decoration: const InputDecoration(
+                      labelText: 'Pre-Order Prep Lead Time',
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 0, child: Text('Same-Day (Ready Now)')),
+                      DropdownMenuItem(value: 24, child: Text('1 Day Pre-Order (24h)')),
+                      DropdownMenuItem(value: 48, child: Text('2 Days Pre-Order (48h)')),
+                      DropdownMenuItem(value: 72, child: Text('3 Days Pre-Order (72h)')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setLocal(() => leadTimeHours = v);
+                    },
                   ),
                   const SizedBox(height: 14),
                   Text('Food Photo (Convex Storage)',
@@ -633,6 +783,8 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
                               removeImage: removeExistingImage,
                               isAvailable: existing?.isAvailable ?? true,
                               isSoldOut: existing?.isSoldOut ?? false,
+                              leadTimeHours: leadTimeHours > 0 ? leadTimeHours : null,
+                              isPreOrderOnly: leadTimeHours >= 24,
                             );
                         if (!ctx.mounted) return;
                         Navigator.pop(ctx);
@@ -1470,7 +1622,198 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
             },
           ),
 
-          // 2. Permission-Gated Centralized Transaction Ledger, Reconciliation & Refunds
+          // 2. ChopPay Escrow Wallet, Held Balance & MoMo Payout Withdrawals
+          Container(
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: ChopPayColors.subtleSuccessGreen,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: ChopPayColors.primaryGreen.withValues(alpha: 0.4)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('ChopPay Escrow Wallet & Payouts',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                FutureBuilder<Map<String, dynamic>>(
+                  future: repo.getMerchantWalletAndEscrows(widget.restaurantId),
+                  builder: (ctx, wSnap) {
+                    if (wSnap.connectionState == ConnectionState.waiting) {
+                      return const LinearProgressIndicator(
+                        color: ChopPayColors.primaryGreen,
+                      );
+                    }
+                    if (wSnap.hasError) {
+                      return Text(
+                        'Escrow wallet restricted: ${wSnap.error}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      );
+                    }
+                    final w = Map<String, dynamic>.from(
+                      (wSnap.data?['wallet'] as Map?) ?? const {},
+                    );
+                    final payoutAcct = Map<String, dynamic>.from(
+                      (wSnap.data?['payoutAccount'] as Map?) ?? const {},
+                    );
+                    final held = (w['heldEscrowMinor'] as num? ?? 0).toInt();
+                    final avail = (w['availableBalanceMinor'] as num? ?? 0).toInt();
+                    final paidOut = (w['totalPaidOutMinor'] as num? ?? 0).toInt();
+                    final currentPhone = payoutAcct['accountNumber']?.toString();
+                    final currentProv = payoutAcct['providerId']?.toString();
+
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            ChopPayStatusBadge(
+                              label: 'Held in Escrow: ${AppConstants.formatMoney(held)}',
+                              isWarning: true,
+                            ),
+                            ChopPayStatusBadge(
+                              label: 'Available: ${AppConstants.formatMoney(avail)}',
+                              isPositive: true,
+                            ),
+                            ChopPayStatusBadge(
+                              label: 'Paid Out: ${AppConstants.formatMoney(paidOut)}',
+                              isPositive: false,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          currentPhone != null
+                              ? 'Payout Wallet: ${currentProv == 'm17' ? 'Orange Money (m17)' : 'Q Money (m13)'} • $currentPhone'
+                              : 'Set your Orange Money (m17) or Q Money (m13) number to receive released escrow payouts.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
+                              label: Text(currentPhone == null
+                                  ? 'Set Payout Wallet'
+                                  : 'Edit Payout Wallet'),
+                              onPressed: () async {
+                                String prov = currentProv ?? 'm17';
+                                final phoneCtrl = TextEditingController(
+                                  text: currentPhone ?? '',
+                                );
+                                await showDialog<void>(
+                                  context: context,
+                                  builder: (pCtx) => StatefulBuilder(
+                                    builder: (_, setModal) => AlertDialog(
+                                      title: const Text('Merchant Payout Wallet'),
+                                      content: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          DropdownButtonFormField<String>(
+                                            initialValue: prov,
+                                            decoration: const InputDecoration(
+                                              labelText: 'Mobile Money Provider',
+                                            ),
+                                            items: const [
+                                              DropdownMenuItem(
+                                                value: 'm17',
+                                                child: Text('Orange Money SL (m17)'),
+                                              ),
+                                              DropdownMenuItem(
+                                                value: 'm13',
+                                                child: Text('Q Money SL (m13)'),
+                                              ),
+                                            ],
+                                            onChanged: (v) {
+                                              if (v != null) setModal(() => prov = v);
+                                            },
+                                          ),
+                                          const SizedBox(height: 10),
+                                          TextField(
+                                            controller: phoneCtrl,
+                                            keyboardType: TextInputType.phone,
+                                            decoration: const InputDecoration(
+                                              labelText: 'Sierra Leone Phone (+232) *',
+                                              hintText: '+232 76 123 456',
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () => Navigator.pop(pCtx),
+                                          child: const Text('Cancel'),
+                                        ),
+                                        ElevatedButton(
+                                          onPressed: () async {
+                                            try {
+                                              await repo.updateMerchantPayoutAccount(
+                                                restaurantId: widget.restaurantId,
+                                                payoutProviderId: prov,
+                                                payoutAccountNumber: phoneCtrl.text.trim(),
+                                              );
+                                              if (!pCtx.mounted) return;
+                                              Navigator.pop(pCtx);
+                                              if (mounted) setState(() {});
+                                            } catch (e) {
+                                              if (mounted) {
+                                                ScaffoldMessenger.of(context).showSnackBar(
+                                                  SnackBar(content: Text(e.toString())),
+                                                );
+                                              }
+                                            }
+                                          },
+                                          child: const Text('Save'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                            if (avail >= 500)
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.payments_outlined, size: 16),
+                                label: Text('Withdraw ${AppConstants.formatMoney(avail)}'),
+                                onPressed: () async {
+                                  try {
+                                    await repo.requestMerchantPayout(
+                                      restaurantId: widget.restaurantId,
+                                      amountMinor: avail,
+                                    );
+                                    if (!mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Withdrawal request submitted to ChopPay Payouts.',
+                                        ),
+                                      ),
+                                    );
+                                    setState(() {});
+                                  } catch (e) {
+                                    if (!mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
+                                    );
+                                  }
+                                },
+                              ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+
+          // 3. Permission-Gated Centralized Transaction Ledger, Reconciliation & Refunds
           Container(
             margin: const EdgeInsets.only(bottom: 16),
             padding: const EdgeInsets.all(16),

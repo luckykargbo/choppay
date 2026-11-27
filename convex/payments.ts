@@ -524,9 +524,11 @@ export const finalizeVerifiedPayment = internalMutation({
       return { deduplicated: false, paymentId: payment._id, status: args.outcome };
     }
 
-    // === SUCCEEDED: Atomically settle order or table session, ledger & receipt ===
+    // === SUCCEEDED: Atomically settle order or table session, lock escrow, sync ledger & receipt ===
     let itemsSummary: Array<Record<string, unknown>> = [];
     let remainingBalanceMinor = 0;
+    let escrowDeliveryCode: string | undefined = undefined;
+    let escrowCode: string | undefined = undefined;
 
     if (payment.orderId) {
       const order = await ctx.db.get(payment.orderId);
@@ -542,8 +544,8 @@ export const finalizeVerifiedPayment = internalMutation({
           toStatus: order.status === "pending" ? "confirmed" : order.status,
           changedByProfileId: payment.customerProfileId,
           note: payment.isSimulated
-            ? "Payment verified (Development Simulator)"
-            : `Payment verified via Monime (${payment.paymentChannel ?? "checkout"})`,
+            ? "Payment verified (Development Simulator) — Funds locked in ChopPay Escrow"
+            : `Payment verified via Monime (${payment.paymentChannel ?? "checkout"}) — Funds locked in ChopPay Escrow`,
           createdAt: now,
         });
         const orderItems = await ctx.db
@@ -555,6 +557,20 @@ export const finalizeVerifiedPayment = internalMutation({
           quantity: i.quantity,
           lineTotalMinor: i.lineTotalMinor,
         }));
+
+        // Lock verified order funds into ChopPay Escrow Vault & generate private 6-digit delivery code
+        const escrowRes = (await ctx.runMutation(
+          internal.escrow.createEscrowHoldForOrder,
+          {
+            orderId: order._id,
+            paymentId: payment._id,
+          }
+        )) as {
+          escrowCode: string;
+          deliveryConfirmationCode: string;
+        };
+        escrowCode = escrowRes.escrowCode;
+        escrowDeliveryCode = escrowRes.deliveryConfirmationCode;
       }
     }
 
@@ -640,17 +656,17 @@ export const finalizeVerifiedPayment = internalMutation({
       createdAt: now,
     });
 
-    // Notify restaurant owner in real time when a verified payment settles an order/table bill
+    // Notify restaurant owner in real time (NEVER include the customer's secret 6-digit code!)
     if (restaurant) {
       await ctx.db.insert("notifications", {
         profileId: restaurant.ownerProfileId,
         type: "order",
         title: payment.isSimulated
-          ? "[SIMULATION] Paid Order Received"
-          : "Paid Order Received",
+          ? "[SIMULATION] Paid Order Held in Escrow"
+          : "Paid Order Held in ChopPay Escrow",
         body: `Verified payment ${payment.transactionReference} of NLe ${(
           payment.amountMinor / 100
-        ).toFixed(2)} received from ${customer?.fullName ?? "Customer"}.`,
+        ).toFixed(2)} from ${customer?.fullName ?? "Customer"} is locked in ChopPay Escrow${escrowCode ? ` (${escrowCode})` : ""}. Collect the customer's 6-digit delivery code on handover to release funds.`,
         relatedId: payment.orderId ?? payment.tableSessionId ?? payment._id,
         isRead: false,
         createdAt: now,
@@ -658,13 +674,19 @@ export const finalizeVerifiedPayment = internalMutation({
     }
 
     if (customer?.email) {
+      const escrowText = escrowDeliveryCode
+        ? ` Your private 6-digit ChopPay Escrow Delivery Code is ${escrowDeliveryCode} — share it ONLY when you receive your food.`
+        : "";
+      const escrowHtml = escrowDeliveryCode
+        ? `<p style="padding:12px;background:#EAF6ED;border-radius:8px;"><strong>Secret 6-Digit Delivery Code: ${escrowDeliveryCode}</strong><br/>Your funds are safely held in ChopPay Escrow (${escrowCode}). Share this code ONLY when your food is delivered.</p>`
+        : "";
       await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
         dedupeKey: `receipt_${receiptNumber}`,
         toEmail: customer.email,
         templateType: "payment_receipt",
         subject: `${payment.isSimulated ? "[SIMULATION] " : ""}ChopPay Digital Receipt ${receiptNumber}`,
-        textBody: `Thank you for using ChopPay Sierra Leone. Receipt ${receiptNumber} for NLe ${(payment.amountMinor / 100).toFixed(2)} at ${restaurant?.name ?? "ChopPay"} has been verified (Ref: ${payment.transactionReference}).`,
-        htmlBody: `<h2>ChopPay Digital Receipt</h2><p><strong>Receipt:</strong> ${receiptNumber}</p><p><strong>Restaurant:</strong> ${restaurant?.name ?? "ChopPay"}</p><p><strong>Amount Paid:</strong> NLe ${(payment.amountMinor / 100).toFixed(2)}</p><p><strong>Reference:</strong> ${payment.transactionReference}</p>${payment.isSimulated ? "<p><em>Development Simulation — No real money transferred.</em></p>" : ""}`,
+        textBody: `Thank you for using ChopPay Sierra Leone. Receipt ${receiptNumber} for NLe ${(payment.amountMinor / 100).toFixed(2)} at ${restaurant?.name ?? "ChopPay"} has been verified (Ref: ${payment.transactionReference}).${escrowText}`,
+        htmlBody: `<h2>ChopPay Digital Receipt</h2><p><strong>Receipt:</strong> ${receiptNumber}</p><p><strong>Restaurant:</strong> ${restaurant?.name ?? "ChopPay"}</p><p><strong>Amount Paid:</strong> NLe ${(payment.amountMinor / 100).toFixed(2)}</p><p><strong>Reference:</strong> ${payment.transactionReference}</p>${escrowHtml}${payment.isSimulated ? "<p><em>Development Simulation — No real money transferred.</em></p>" : ""}`,
       });
     }
 
@@ -948,8 +970,11 @@ export const initiatePayment = action({
         name: `ChopPay Payment ${payment.transactionReference}`,
         reference: payment.transactionReference,
         successUrl:
-          args.successReturnUrl ?? "https://choppay.sl/payments/success",
-        cancelUrl: args.cancelReturnUrl ?? "https://choppay.sl/payments/cancel",
+          args.successReturnUrl ??
+          `https://lovely-hedgehog-598.convex.site/payments/return?status=success&ref=${encodeURIComponent(payment.transactionReference)}`,
+        cancelUrl:
+          args.cancelReturnUrl ??
+          `https://lovely-hedgehog-598.convex.site/payments/return?status=cancelled&ref=${encodeURIComponent(payment.transactionReference)}`,
         metadata: {
           transactionReference: payment.transactionReference,
           orderId: args.orderId ?? "",
@@ -1190,8 +1215,37 @@ export const issueRefund = mutation({
     if (payment.orderId && isFullRefund) {
       await ctx.db.patch(payment.orderId, {
         paymentStatus: "refunded",
+        escrowStatus: "refunded",
         updatedAt: now,
       });
+      // Release any active escrow hold cleanly on full refund
+      const escrow = await ctx.db
+        .query("escrow_holds")
+        .withIndex("by_order", (q) => q.eq("orderId", payment.orderId!))
+        .unique();
+      if (
+        escrow &&
+        (escrow.status === "held" ||
+          escrow.status === "delivery_proof_submitted" ||
+          escrow.status === "disputed")
+      ) {
+        await ctx.db.patch(escrow._id, {
+          status: "refunded",
+          customerRefundedMinor: args.refundAmountMinor,
+          resolutionNotes: `Refunded: ${args.reason.trim()}`,
+          updatedAt: now,
+        });
+        const wallet = await ctx.db
+          .query("merchant_wallets")
+          .withIndex("by_restaurant", (q) => q.eq("restaurantId", payment.restaurantId))
+          .unique();
+        if (wallet) {
+          await ctx.db.patch(wallet._id, {
+            heldEscrowMinor: Math.max(0, wallet.heldEscrowMinor - escrow.merchantNetMinor),
+            updatedAt: now,
+          });
+        }
+      }
     }
 
     const txn = await ctx.db

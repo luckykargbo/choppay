@@ -322,7 +322,7 @@ class ChopPayRepository {
     await _convex.mutation('cart:clearCart');
   }
 
-  Future<void> addToCart({
+  Future<String?> addToCart({
     required String restaurantId,
     required String foodItemId,
     required int quantity,
@@ -330,7 +330,7 @@ class ChopPayRepository {
     String? specialInstructions,
     bool replaceExisting = false,
   }) async {
-    await _convex.mutation('cart:addToCart', {
+    final res = await _convex.mutation('cart:addToCart', {
       'restaurantId': restaurantId,
       'foodItemId': foodItemId,
       'quantity': quantity,
@@ -339,6 +339,8 @@ class ChopPayRepository {
         'specialInstructions': specialInstructions,
       'replaceExistingRestaurantCart': replaceExisting,
     });
+    if (res is Map) return res['cartItemId']?.toString();
+    return null;
   }
 
   Future<OrderModel> createOrderFromCart({
@@ -595,6 +597,8 @@ class ChopPayRepository {
     bool removeImage = false,
     required bool isAvailable,
     required bool isSoldOut,
+    int? leadTimeHours,
+    bool? isPreOrderOnly,
   }) async {
     await _convex.mutation('restaurants:upsertFoodItem', {
       'restaurantId': restaurantId,
@@ -609,6 +613,8 @@ class ChopPayRepository {
       if (removeImage) 'removeImage': true,
       'isAvailable': isAvailable,
       'isSoldOut': isSoldOut,
+      if (leadTimeHours != null) 'leadTimeHours': leadTimeHours,
+      if (isPreOrderOnly != null) 'isPreOrderOnly': isPreOrderOnly,
     });
   }
 
@@ -835,5 +841,109 @@ class ChopPayRepository {
       'iconName': iconName,
       'sortOrder': sortOrder,
     });
+  }
+
+  // ================= ESCROW VAULT, 6-DIGIT DELIVERY CODE & MERCHANT WALLETS =================
+
+  Future<Map<String, dynamic>> confirmDeliveryWithCode({
+    required String orderId,
+    required String confirmationCode,
+  }) async {
+    final res = await _convex.mutation('escrow:confirmDeliveryWithCode', {
+      'orderId': orderId,
+      'confirmationCode': confirmationCode,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> raiseEscrowDispute({
+    required String orderId,
+    required String reason,
+  }) async {
+    final res = await _convex.mutation('escrow:raiseEscrowDispute', {
+      'orderId': orderId,
+      'reason': reason,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> cancelOrderWithEscrowPolicy({
+    required String orderId,
+    required String reason,
+    bool acceptLateCancelSplit = false,
+  }) async {
+    final res = await _convex.mutation('escrow:cancelOrderWithEscrowPolicy', {
+      'orderId': orderId,
+      'reason': reason,
+      if (acceptLateCancelSplit) 'acceptLateCancelSplit': true,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> submitDeliveryProofByVendor({
+    required String orderId,
+    required String notes,
+    String? proofStorageId,
+  }) async {
+    final res = await _convex.mutation('escrow:submitDeliveryProofByVendor', {
+      'orderId': orderId,
+      'notes': notes,
+      if (proofStorageId != null && proofStorageId.isNotEmpty)
+        'proofStorageId': proofStorageId,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> resolveEscrowDisputeByAdmin({
+    required String escrowId,
+    required String decision, // release_to_merchant | refund_customer | partial_split
+    int? merchantShareMinor,
+    required String notes,
+  }) async {
+    final res = await _convex.mutation('escrow:resolveEscrowDisputeByAdmin', {
+      'escrowId': escrowId,
+      'decision': decision,
+      if (merchantShareMinor != null) 'merchantShareMinor': merchantShareMinor,
+      'notes': notes,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> getMerchantWalletAndEscrows(
+    String restaurantId,
+  ) async {
+    final res = await _convex.query('escrow:getMerchantWalletAndEscrows', {
+      'restaurantId': restaurantId,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> updateMerchantPayoutAccount({
+    required String restaurantId,
+    required String payoutProviderId, // m17 | m13
+    required String payoutAccountNumber,
+  }) async {
+    final res = await _convex.mutation('escrow:updateMerchantPayoutAccount', {
+      'restaurantId': restaurantId,
+      'payoutProviderId': payoutProviderId,
+      'payoutAccountNumber': payoutAccountNumber,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> requestMerchantPayout({
+    required String restaurantId,
+    required int amountMinor,
+  }) async {
+    final res = await _convex.mutation('escrow:requestMerchantPayout', {
+      'restaurantId': restaurantId,
+      'amountMinor': amountMinor,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> getAdminEscrowVault() async {
+    final res = await _convex.query('escrow:getAdminEscrowVault');
+    return Map<String, dynamic>.from(res as Map);
   }
 }

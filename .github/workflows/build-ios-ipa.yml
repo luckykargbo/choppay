@@ -1,0 +1,55 @@
+name: Build ChopPay iOS IPA (macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      google_web_client_id:
+        description: 'Public Google OAuth Web Client ID (optional)'
+        required: false
+        default: ''
+      convex_deployment_url:
+        description: 'Convex Cloud Deployment URL'
+        required: false
+        default: 'https://lovely-hedgehog-598.convex.cloud'
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run Flutter tests
+        run: flutter test
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install --repo-update
+
+      - name: Build unsigned iOS IPA (ready for Apple signing / Xcode Organizer)
+        run: |
+          flutter build ipa --release --no-codesign \
+            --dart-define=CONVEX_DEPLOYMENT_URL=${{ inputs.convex_deployment_url }} \
+            --dart-define=GOOGLE_WEB_CLIENT_ID=${{ inputs.google_web_client_id }}
+
+      - name: Package Runner.app into unsigned ChopPay-unsigned.ipa
+        run: |
+          mkdir -p build/ios/ipa/Payload
+          cp -R build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r ChopPay-iOS-unsigned.ipa Payload
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChopPay-iOS-IPA
+          path: build/ios/ipa/ChopPay-iOS-unsigned.ipa

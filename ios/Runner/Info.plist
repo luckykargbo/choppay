@@ -12,6 +12,11 @@
 	<string>ChopPay uses the camera to scan restaurant table QR codes and photograph restaurant or food images.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>ChopPay accesses your photo library so restaurant owners can upload logos, cover photos, and meal images.</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>https</string>
+		<string>http</string>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

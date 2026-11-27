@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -105,6 +106,13 @@ class _OrderTrackingScreenState extends ConsumerState<OrderTrackingScreen> {
           final history = (data['statusHistory'] as List? ?? [])
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
+          final escrow = data['escrow'] is Map
+              ? Map<String, dynamic>.from(data['escrow'] as Map)
+              : null;
+          final secretCode =
+              (order.deliveryConfirmationCode ?? escrow?['deliveryConfirmationCode']?.toString());
+          final escrowStatus =
+              (order.escrowStatus ?? escrow?['status']?.toString() ?? 'unpaid');
 
           final currentIdx = _steps.indexOf(
             order.status == 'ready_for_collection'
@@ -161,6 +169,223 @@ class _OrderTrackingScreenState extends ConsumerState<OrderTrackingScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
+
+                // ChopPay Escrow Protection & Secret 6-Digit Delivery Release Code
+                if (order.paymentStatus == 'paid' && secretCode != null && secretCode.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: escrowStatus == 'disputed'
+                          ? ChopPayColors.errorSurface
+                          : ChopPayColors.subtleSuccessGreen,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: escrowStatus == 'disputed'
+                            ? ChopPayColors.error
+                            : ChopPayColors.primaryGreen,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'ChopPay Escrow Delivery Code',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            ChopPayStatusBadge(
+                              label: escrowStatus.replaceAll('_', ' ').toUpperCase(),
+                              isPositive: escrowStatus == 'released',
+                              isWarning: escrowStatus == 'held' ||
+                                  escrowStatus == 'delivery_proof_submitted',
+                              isError: escrowStatus == 'disputed' ||
+                                  escrowStatus == 'refunded',
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+                          decoration: BoxDecoration(
+                            color: ChopPayColors.white,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: ChopPayColors.border),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                secretCode,
+                                style: const TextStyle(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 6,
+                                  color: ChopPayColors.darkGreen,
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Copy Delivery Code',
+                                icon: const Icon(Icons.copy_rounded,
+                                    color: ChopPayColors.primaryGreen),
+                                onPressed: () {
+                                  Clipboard.setData(ClipboardData(text: secretCode));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('6-digit delivery code copied'),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          escrowStatus == 'released'
+                              ? 'Code confirmed — funds have been released from ChopPay Escrow to the vendor.'
+                              : escrowStatus == 'delivery_proof_submitted'
+                                  ? 'Vendor submitted proof of delivery. Share your code to confirm, or report a genuine food defect within 24 hours before escrow auto-releases.'
+                                  : 'Your payment is safely held by ChopPay Escrow. Share this 6-digit code with the vendor ONLY when you receive your food.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        if (escrowStatus == 'held' ||
+                            escrowStatus == 'delivery_proof_submitted') ...[
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: () async {
+                                  final reasonCtrl = TextEditingController();
+                                  final ok = await showDialog<bool>(
+                                    context: context,
+                                    builder: (dCtx) => AlertDialog(
+                                      title: const Text('Report Issue / Freeze Escrow'),
+                                      content: TextField(
+                                        controller: reasonCtrl,
+                                        maxLines: 3,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Describe the delivery or food defect *',
+                                        ),
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () => Navigator.pop(dCtx, false),
+                                          child: const Text('Cancel'),
+                                        ),
+                                        ElevatedButton(
+                                          onPressed: () => Navigator.pop(dCtx, true),
+                                          child: const Text('Freeze Escrow'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (ok == true && reasonCtrl.text.trim().length >= 6) {
+                                    try {
+                                      await repo.raiseEscrowDispute(
+                                        orderId: order.id,
+                                        reason: reasonCtrl.text.trim(),
+                                      );
+                                      if (mounted) setState(() {});
+                                    } catch (e) {
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text(e.toString())),
+                                        );
+                                      }
+                                    }
+                                  }
+                                },
+                                icon: const Icon(Icons.gavel_rounded, size: 18),
+                                label: const Text('Report Issue / Freeze Escrow'),
+                              ),
+                              if (order.status == 'pending' ||
+                                  order.status == 'confirmed' ||
+                                  order.status == 'preparing')
+                                TextButton(
+                                  onPressed: () async {
+                                    final reasonCtrl = TextEditingController();
+                                    final ok = await showDialog<bool>(
+                                      context: context,
+                                      builder: (cCtx) => AlertDialog(
+                                        title: const Text('Cancel Order'),
+                                        content: TextField(
+                                          controller: reasonCtrl,
+                                          decoration: const InputDecoration(
+                                            labelText: 'Reason for cancellation *',
+                                          ),
+                                        ),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () => Navigator.pop(cCtx, false),
+                                            child: const Text('Keep Order'),
+                                          ),
+                                          ElevatedButton(
+                                            onPressed: () => Navigator.pop(cCtx, true),
+                                            child: const Text('Continue'),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    if (ok != true || reasonCtrl.text.trim().isEmpty) return;
+                                    try {
+                                      await repo.cancelOrderWithEscrowPolicy(
+                                        orderId: order.id,
+                                        reason: reasonCtrl.text.trim(),
+                                      );
+                                      if (mounted) setState(() {});
+                                    } catch (e) {
+                                      if (!mounted) return;
+                                      if (e.toString().contains('LATE_CANCEL_PROTECTED')) {
+                                        final acceptSplit = await showDialog<bool>(
+                                          context: context,
+                                          builder: (sCtx) => AlertDialog(
+                                            title: const Text('Vendor Protection Policy'),
+                                            content: Text(e.toString()),
+                                            actions: [
+                                              TextButton(
+                                                onPressed: () => Navigator.pop(sCtx, false),
+                                                child: const Text('Wait for Delivery'),
+                                              ),
+                                              ElevatedButton(
+                                                onPressed: () => Navigator.pop(sCtx, true),
+                                                child: const Text('Accept 80/20 Split'),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                        if (acceptSplit == true) {
+                                          await repo.cancelOrderWithEscrowPolicy(
+                                            orderId: order.id,
+                                            reason: reasonCtrl.text.trim(),
+                                            acceptLateCancelSplit: true,
+                                          );
+                                          if (mounted) setState(() {});
+                                        }
+                                      } else {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text(e.toString())),
+                                        );
+                                      }
+                                    }
+                                  },
+                                  child: const Text(
+                                    'Cancel Order',
+                                    style: TextStyle(color: ChopPayColors.error),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
 
                 // Progress Timeline
                 Container(

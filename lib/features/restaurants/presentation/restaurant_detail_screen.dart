@@ -8,6 +8,7 @@ import '../../../core/widgets/choppay_cards.dart';
 import '../../../core/widgets/choppay_states.dart';
 import '../../../data/models/choppay_models.dart';
 import '../../../data/repositories/choppay_repository.dart';
+import '../../authentication/providers/auth_provider.dart';
 import '../../cart/providers/cart_provider.dart';
 
 /// Screens 5.6, 5.7, 5.8 — Restaurant Details, Menu & Food Details Sheet
@@ -95,6 +96,15 @@ class _RestaurantDetailScreenState
                   ),
                   const SizedBox(height: 6),
                   Text(item.description, style: Theme.of(ctx).textTheme.bodySmall),
+                  if ((item.leadTimeHours ?? 0) >= 24 || item.isPreOrderOnly) ...[
+                    const SizedBox(height: 8),
+                    ChopPayStatusBadge(
+                      label: (item.leadTimeHours ?? 0) >= 24
+                          ? 'Pre-Order • ${((item.leadTimeHours ?? 24) / 24).ceil()} day(s) preparation notice'
+                          : 'Pre-Order Dish • ChopPay Escrow Protected',
+                      isWarning: true,
+                    ),
+                  ],
                   if (item.addons.isNotEmpty) ...[
                     const SizedBox(height: 16),
                     Text('Optional Add-ons',
@@ -169,31 +179,51 @@ class _RestaurantDetailScreenState
                           label: 'Add • ${AppConstants.formatMoney(lineTotal)}',
                           onPressed: item.canOrder
                               ? () async {
-                                  final ok = await ref
-                                      .read(cartProvider.notifier)
-                                      .addItem(
-                                        restaurantId: restaurant.id,
-                                        restaurantName: restaurant.name,
-                                        deliveryFeeMinor: restaurant.deliveryFeeMinor,
-                                        foodItem: item,
-                                        quantity: qty,
-                                        selectedAddons: selectedAddons.toList(),
-                                        specialInstructions: instructionsCtrl.text.trim(),
-                                      );
-                                  if (!ctx.mounted) return;
-                                  Navigator.pop(ctx);
-                                  if (!mounted) return;
-                                  if (!ok) {
-                                    _confirmReplaceCart(
-                                      restaurant,
-                                      item,
-                                      qty,
-                                      selectedAddons.toList(),
-                                      instructionsCtrl.text.trim(),
-                                    );
-                                  } else {
+                                  if (!ref.read(authControllerProvider).isAuthenticated) {
+                                    Navigator.pop(ctx);
+                                    if (!mounted) return;
                                     ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text('${item.name} added to cart')),
+                                      const SnackBar(
+                                        content: Text('Please sign in with Google to add meals and order.'),
+                                      ),
+                                    );
+                                    context.push('/auth');
+                                    return;
+                                  }
+                                  try {
+                                    final ok = await ref
+                                        .read(cartProvider.notifier)
+                                        .addItem(
+                                          restaurantId: restaurant.id,
+                                          restaurantName: restaurant.name,
+                                          deliveryFeeMinor: restaurant.deliveryFeeMinor,
+                                          foodItem: item,
+                                          quantity: qty,
+                                          selectedAddons: selectedAddons.toList(),
+                                          specialInstructions: instructionsCtrl.text.trim(),
+                                        );
+                                    if (!ctx.mounted) return;
+                                    Navigator.pop(ctx);
+                                    if (!mounted) return;
+                                    if (!ok) {
+                                      _confirmReplaceCart(
+                                        restaurant,
+                                        item,
+                                        qty,
+                                        selectedAddons.toList(),
+                                        instructionsCtrl.text.trim(),
+                                      );
+                                    } else {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(content: Text('${item.name} added to cart')),
+                                      );
+                                    }
+                                  } catch (e) {
+                                    if (!ctx.mounted) return;
+                                    Navigator.pop(ctx);
+                                    if (!mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
                                     );
                                   }
                                 }
@@ -266,6 +296,15 @@ class _RestaurantDetailScreenState
               color: _isFavourite ? ChopPayColors.primaryGreen : null,
             ),
             onPressed: () async {
+              if (!ref.read(authControllerProvider).isAuthenticated) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Sign in with Google to save favourite restaurants.'),
+                  ),
+                );
+                context.push('/auth');
+                return;
+              }
               if (repo.isBackendConnected) {
                 final fav = await repo.toggleFavourite(widget.restaurantId);
                 if (mounted) setState(() => _isFavourite = fav);

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/admin_dashboard/presentation/admin_shell.dart';
@@ -18,23 +19,78 @@ import '../../features/restaurants/presentation/restaurant_detail_screen.dart';
 import '../../features/table_sessions/presentation/table_session_screen.dart';
 import '../../data/models/choppay_models.dart';
 
-final appRouterProvider = Provider<GoRouter>((ref) {
-  final authState = ref.watch(authControllerProvider);
+/// Maps a verified user's account type to their default landing shell.
+String homeRouteForRole(AccountType? role) {
+  if (role == AccountType.admin) return '/admin';
+  if (role == AccountType.restaurantOwner ||
+      role == AccountType.business ||
+      role == AccountType.staff) {
+    return '/restaurant';
+  }
+  return '/customer';
+}
 
-  return GoRouter(
+/// Bridges Riverpod auth state transitions into GoRouter's `refreshListenable`
+/// without destroying/recreating GoRouter on transient `isLoading`, `error`,
+/// or `selectedCity` updates.
+class _AuthRouterRefreshNotifier extends ChangeNotifier {
+  _AuthRouterRefreshNotifier(this._ref) {
+    _subscription = _ref.listen<AuthState>(
+      authControllerProvider,
+      (previous, next) {
+        final prevAuth = previous?.isAuthenticated ?? false;
+        final nextAuth = next.isAuthenticated;
+        final prevNeedsOnboarding = previous?.needsOnboarding ?? false;
+        final nextNeedsOnboarding = next.needsOnboarding;
+        final prevRole = previous?.profile?.accountType;
+        final nextRole = next.profile?.accountType;
+
+        if (prevAuth != nextAuth ||
+            prevNeedsOnboarding != nextNeedsOnboarding ||
+            prevRole != nextRole) {
+          notifyListeners();
+        }
+      },
+    );
+  }
+
+  final Ref _ref;
+  late final ProviderSubscription<AuthState> _subscription;
+
+  @override
+  void dispose() {
+    _subscription.close();
+    super.dispose();
+  }
+}
+
+final appRouterProvider = Provider<GoRouter>((ref) {
+  final refreshNotifier = _AuthRouterRefreshNotifier(ref);
+
+  final router = GoRouter(
     initialLocation: '/welcome',
+    refreshListenable: refreshNotifier,
     redirect: (context, state) {
+      final authState = ref.read(authControllerProvider);
       final path = state.uri.path;
       final isPublic = path == '/welcome' || path == '/auth';
 
-      if (authState.isAuthenticated && authState.needsOnboarding && path != '/onboarding') {
-        return '/onboarding';
+      if (authState.isAuthenticated && authState.needsOnboarding) {
+        return path == '/onboarding' ? null : '/onboarding';
+      }
+
+      if (authState.isAuthenticated &&
+          !authState.needsOnboarding &&
+          (isPublic || path == '/onboarding')) {
+        return homeRouteForRole(authState.profile?.accountType);
       }
 
       // Enforce admin route guard at navigation layer (also enforced on Convex backend!)
       if (path.startsWith('/admin') &&
           authState.profile?.accountType != AccountType.admin) {
-        return authState.isAuthenticated ? '/customer' : '/welcome';
+        return authState.isAuthenticated
+            ? homeRouteForRole(authState.profile?.accountType)
+            : '/welcome';
       }
 
       final isGuestBrowseable = isPublic ||
@@ -142,4 +198,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
     ],
   );
+
+  ref.onDispose(() {
+    refreshNotifier.dispose();
+    router.dispose();
+  });
+
+  return router;
 });

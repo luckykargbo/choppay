@@ -24,7 +24,13 @@ class AuthScreen extends ConsumerWidget {
         backgroundColor: ChopPayColors.white,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded),
-          onPressed: () => context.pop(),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go('/welcome');
+            }
+          },
         ),
       ),
       body: SafeArea(

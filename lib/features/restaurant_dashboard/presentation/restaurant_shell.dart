@@ -814,6 +814,7 @@ class _RestaurantMenuTabState extends ConsumerState<_RestaurantMenuTab> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'restaurant_menu_add_meal_fab',
         backgroundColor: ChopPayColors.primaryGreen,
         foregroundColor: ChopPayColors.white,
         onPressed: () => _openMealDialog(),
@@ -1127,6 +1128,7 @@ class _RestaurantTablesTabState extends ConsumerState<_RestaurantTablesTab> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'restaurant_tables_new_qr_fab',
         backgroundColor: ChopPayColors.primaryGreen,
         foregroundColor: ChopPayColors.white,
         onPressed: _addTable,
@@ -2190,6 +2192,18 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
             onPressed: () => context.go('/customer'),
             icon: const Icon(Icons.person_outline_rounded),
             label: const Text('Switch to Customer App'),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: () async {
+              await ref.read(authControllerProvider.notifier).signOut();
+              if (context.mounted) context.go('/welcome');
+            },
+            icon: const Icon(Icons.logout_rounded, color: ChopPayColors.error),
+            label: const Text(
+              'Sign Out',
+              style: TextStyle(color: ChopPayColors.error),
+            ),
           ),
         ],
       ),

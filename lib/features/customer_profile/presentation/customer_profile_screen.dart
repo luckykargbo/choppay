@@ -341,27 +341,30 @@ class _ProfileMenuTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
         color: ChopPayColors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: ChopPayColors.border),
-      ),
-      child: ListTile(
-        leading: Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: ChopPayColors.subtleSuccessGreen,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(icon, color: ChopPayColors.secondaryGreen),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: ChopPayColors.border),
         ),
-        title: Text(title, style: Theme.of(context).textTheme.titleSmall),
-        subtitle: Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
-        trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: onTap,
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          leading: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: ChopPayColors.subtleSuccessGreen,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, color: ChopPayColors.secondaryGreen),
+          ),
+          title: Text(title, style: Theme.of(context).textTheme.titleSmall),
+          subtitle: Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: onTap,
+        ),
       ),
     );
   }

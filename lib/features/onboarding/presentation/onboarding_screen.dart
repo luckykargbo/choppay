@@ -120,6 +120,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Complete Your Profile'),
+        actions: [
+          TextButton.icon(
+            onPressed: auth.isLoading
+                ? null
+                : () async {
+                    await ref.read(authControllerProvider.notifier).signOut();
+                    if (context.mounted) context.go('/welcome');
+                  },
+            icon: const Icon(Icons.logout_rounded, size: 18),
+            label: const Text('Switch Account'),
+          ),
+        ],
       ),
       body: SafeArea(
         child: Form(

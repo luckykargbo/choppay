@@ -139,6 +139,28 @@ export const setWebAdminCredentials = internalAction({
   },
 });
 
+export const deactivateAdminAccount = internalMutation({
+  args: { username: v.string() },
+  handler: async (ctx, args) => {
+    const clean = args.username.trim().toLowerCase();
+    const acc = await ctx.db
+      .query("admin_web_accounts")
+      .withIndex("by_username", (q) => q.eq("username", clean))
+      .unique();
+    if (!acc) return { deactivated: false };
+    const now = Date.now();
+    await ctx.db.patch(acc._id, { isActive: false, updatedAt: now });
+    const sessions = await ctx.db
+      .query("admin_web_sessions")
+      .withIndex("by_account", (q) => q.eq("accountId", acc._id))
+      .collect();
+    for (const s of sessions) {
+      if (!s.revokedAt) await ctx.db.patch(s._id, { revokedAt: now });
+    }
+    return { deactivated: true, username: clean };
+  },
+});
+
 export const getAccountByUsernameInternal = internalQuery({
   args: { username: v.string() },
   handler: async (ctx, args) => {

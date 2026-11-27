@@ -161,8 +161,8 @@ export function renderChopPayAdminPortalHtml(): string {
       </div>
       <form id="loginForm" onsubmit="handleLogin(event)">
         <div class="field">
-          <label for="usernameInput">Admin Username</label>
-          <input id="usernameInput" type="text" autocomplete="username" placeholder="e.g. choppay_admin" required />
+          <label for="usernameInput">Admin Email / Username</label>
+          <input id="usernameInput" type="text" autocomplete="username" placeholder="Enter your admin email or username" required />
         </div>
         <div class="field">
           <label for="passwordInput">Password</label>

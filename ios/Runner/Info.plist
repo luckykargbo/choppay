@@ -17,6 +17,21 @@
 		<string>https</string>
 		<string>http</string>
 	</array>
+	<key>GIDClientID</key>
+	<string>596165977401-6kj55jm8d6fsstt4qiija7t6vv84116s.apps.googleusercontent.com</string>
+	<key>GIDServerClientID</key>
+	<string>596165977401-sv97kmb8t5120hh4ll3918sp34juao74.apps.googleusercontent.com</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.596165977401-6kj55jm8d6fsstt4qiija7t6vv84116s</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

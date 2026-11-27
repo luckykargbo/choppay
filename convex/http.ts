@@ -49,6 +49,7 @@ async function requireWebAdminSession(
   accountId: Id<"admin_web_accounts">;
   username: string;
   displayName: string;
+  role: "super_admin" | "support_admin" | "finance_admin";
 } | null> {
   const token = parseCookie(request.headers.get("cookie"), ADMIN_COOKIE_NAME);
   if (!token) return null;
@@ -60,6 +61,7 @@ async function requireWebAdminSession(
     accountId: Id<"admin_web_accounts">;
     username: string;
     displayName: string;
+    role: "super_admin" | "support_admin" | "finance_admin";
   } | null;
 }
 
@@ -218,6 +220,9 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     const session = await requireWebAdminSession(ctx, request);
     if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "finance_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Support or Super Admin role required." }, 403);
+    }
     try {
       const body = (await request.json()) as {
         restaurantId: Id<"restaurants">;
@@ -324,6 +329,9 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     const session = await requireWebAdminSession(ctx, request);
     if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "finance_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Support or Super Admin role required." }, 403);
+    }
     try {
       const body = (await request.json()) as {
         profileId: Id<"profiles">;
@@ -369,11 +377,122 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     const session = await requireWebAdminSession(ctx, request);
     if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role !== "super_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Super Admin privileges required." }, 403);
+    }
     const res = await ctx.runMutation(
       internal.seed.clearDevelopmentDemoData,
       {}
     );
     return jsonResponse(res);
+  }),
+});
+
+http.route({
+  path: "/admin/api/staff",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role !== "super_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Super Admin privileges required." }, 403);
+    }
+    const staff = await ctx.runQuery(
+      internal.adminWebAuth.listWebAdminStaffInternal,
+      {}
+    );
+    return jsonResponse(staff);
+  }),
+});
+
+http.route({
+  path: "/admin/api/staff/create",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role !== "super_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Super Admin privileges required." }, 403);
+    }
+    try {
+      const body = (await request.json()) as {
+        username?: string;
+        displayName?: string;
+        role?: "super_admin" | "support_admin" | "finance_admin";
+        password?: string;
+      };
+      const cleanUser = (body.username ?? "").trim().toLowerCase();
+      const displayName = (body.displayName ?? "").trim();
+      const password = body.password ?? "";
+      const role = body.role ?? "support_admin";
+      if (cleanUser.length < 3 || displayName.length < 2 || password.length < 8) {
+        return jsonResponse(
+          { error: "Enter username/email (3+ chars), name, and password (8+ chars)." },
+          400
+        );
+      }
+      const existing = await ctx.runQuery(
+        internal.adminWebAuth.getAccountByUsernameInternal,
+        { username: cleanUser }
+      );
+      if (existing) {
+        return jsonResponse(
+          { error: "An admin account with that email/username already exists." },
+          409
+        );
+      }
+      const salt = randomHex(16);
+      const hash = await pbkdf2HashHex(password, salt);
+      const created = await ctx.runMutation(
+        internal.adminWebAuth.upsertAdminAccountRecord,
+        {
+          username: cleanUser,
+          displayName,
+          role,
+          passwordSalt: salt,
+          passwordHash: hash,
+          createdByUsername: session.username,
+        }
+      );
+      return jsonResponse({ ok: true, account: created }, 201);
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Could not create staff admin." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
+  path: "/admin/api/staff/toggle",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role !== "super_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Super Admin privileges required." }, 403);
+    }
+    try {
+      const body = (await request.json()) as {
+        accountId: Id<"admin_web_accounts">;
+        isActive: boolean;
+      };
+      const res = await ctx.runMutation(
+        internal.adminWebAuth.toggleWebAdminStaffStatusInternal,
+        {
+          targetAccountId: body.accountId,
+          actorAccountId: session.accountId,
+          isActive: body.isActive,
+        }
+      );
+      return jsonResponse({ ok: true, result: res });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Could not update admin staff." },
+        400
+      );
+    }
   }),
 });
 

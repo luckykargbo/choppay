@@ -181,6 +181,7 @@ export function renderChopPayAdminPortalHtml(): string {
         <button class="tab-btn" data-tab="orders" onclick="switchTab('orders')">Orders</button>
         <button class="tab-btn" data-tab="users" onclick="switchTab('users')">Users</button>
         <button class="tab-btn" data-tab="governance" onclick="switchTab('governance')">Finance, Outbox &amp; Security</button>
+        <button id="staffTabBtn" class="tab-btn" data-tab="staff" onclick="switchTab('staff')">Admin Team</button>
         <button class="tab-btn" data-tab="security" onclick="switchTab('security')">Admin Credentials</button>
       </div>
       <div id="tabSuccess" class="ok-box hidden"></div>
@@ -248,7 +249,9 @@ export function renderChopPayAdminPortalHtml(): string {
 
     function showDashboard(admin) {
       currentAdmin = admin;
-      document.getElementById("adminUserLabel").textContent = admin.displayName + " (@" + admin.username + ")";
+      const roleLabel = (admin.role || "super_admin").replace("_", " ").toUpperCase();
+      document.getElementById("adminUserLabel").textContent = admin.displayName + " (" + admin.username + " • " + roleLabel + ")";
+      document.getElementById("staffTabBtn").classList.toggle("hidden", admin.role !== "super_admin");
       document.getElementById("loginView").classList.add("hidden");
       document.getElementById("dashboardView").classList.remove("hidden");
       document.getElementById("userControls").classList.remove("hidden");
@@ -300,6 +303,7 @@ export function renderChopPayAdminPortalHtml(): string {
         else if (currentTab === "orders") await renderOrders(el);
         else if (currentTab === "users") await renderUsers(el);
         else if (currentTab === "governance") await renderGovernance(el);
+        else if (currentTab === "staff") await renderAdminStaff(el);
         else if (currentTab === "security") renderSecurity(el);
       } catch (err) {
         showBanner(err.message, "");
@@ -482,6 +486,70 @@ export function renderChopPayAdminPortalHtml(): string {
         '<div class="panel"><h3>Security Audit Log</h3><table><thead><tr><th>Action</th><th>Entity</th><th>ID</th></tr></thead><tbody>' +
         (logRows || '<tr><td colspan="3" class="muted">No audit entries.</td></tr>') +
         '</tbody></table></div>';
+    }
+
+    async function renderAdminStaff(el) {
+      const list = await api("/staff");
+      const rows = (list || []).map((a) => {
+        const isSelf = currentAdmin && a.username === currentAdmin.username;
+        return '<tr>' +
+          '<td><strong>' + esc(a.displayName) + '</strong><div class="muted">' + esc(a.username) + '</div></td>' +
+          '<td>' + badge((a.role || "super_admin").replace("_", " ")) + '</td>' +
+          '<td>' + badge(a.isActive ? "active" : "inactive") + '</td>' +
+          '<td>' + (isSelf
+            ? '<span class="muted">Current Super Admin</span>'
+            : a.isActive
+              ? '<button class="btn danger" onclick="toggleAdminStaff(\\'' + esc(a._id) + '\\', false)">Deactivate</button>'
+              : '<button class="btn primary" onclick="toggleAdminStaff(\\'' + esc(a._id) + '\\', true)">Reactivate</button>') +
+          '</td>' +
+        '</tr>';
+      }).join("");
+      el.innerHTML =
+        '<div class="panel" style="max-width:560px;">' +
+          '<h3>Add Admin Staff Login (Scale Team)</h3>' +
+          '<p class="muted" style="margin-top:0;">Create separate, individually audited web logins for future support or finance staff. Deactivating a staff member immediately revokes their active sessions.</p>' +
+          '<form onsubmit="handleCreateAdminStaff(event)">' +
+            '<div class="field"><label>Staff Display Name *</label><input id="staffName" type="text" placeholder="e.g. Aminata Koroma" required /></div>' +
+            '<div class="field"><label>Staff Email / Username *</label><input id="staffUser" type="text" placeholder="e.g. support@choppay.sl" required /></div>' +
+            '<div class="field"><label>Role *</label>' +
+              '<select id="staffRole" style="width:100%;padding:12px 14px;border:1px solid var(--border);border-radius:12px;font-size:14.5px;background:#FBFEFC;">' +
+                '<option value="support_admin">Support &amp; Dispute Admin (Venues, Escrow, Orders, Users)</option>' +
+                '<option value="finance_admin">Finance &amp; Audit Admin (Escrow, Transactions, Outbox)</option>' +
+                '<option value="super_admin">Super Admin (Full Control &amp; Staff Management)</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="field"><label>Initial Password (min 8 characters) *</label><input id="staffPw" type="password" minlength="8" required /></div>' +
+            '<button class="submit-btn" type="submit">Create Admin Staff Login</button>' +
+          '</form>' +
+        '</div>' +
+        '<div class="panel"><h3>Admin Team Directory (' + (list || []).length + ')</h3>' +
+        '<table><thead><tr><th>Administrator</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+        (rows || '<tr><td colspan="4" class="muted">No admin staff accounts found.</td></tr>') +
+        '</tbody></table></div>';
+    }
+
+    async function handleCreateAdminStaff(ev) {
+      ev.preventDefault();
+      try {
+        const res = await api("/staff/create", "POST", {
+          displayName: document.getElementById("staffName").value.trim(),
+          username: document.getElementById("staffUser").value.trim(),
+          role: document.getElementById("staffRole").value,
+          password: document.getElementById("staffPw").value,
+        });
+        await refreshCurrentTab("Created admin staff login for " + res.account.username + " (" + res.account.role + ").");
+      } catch (err) {
+        showBanner(err.message, "");
+      }
+    }
+
+    async function toggleAdminStaff(accountId, isActive) {
+      try {
+        await api("/staff/toggle", "POST", { accountId, isActive });
+        await refreshCurrentTab(isActive ? "Admin staff account reactivated." : "Admin staff account deactivated and sessions revoked.");
+      } catch (err) {
+        showBanner(err.message, "");
+      }
     }
 
     function renderSecurity(el) {

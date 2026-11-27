@@ -976,11 +976,19 @@ export default defineSchema({
   admin_web_accounts: defineTable({
     username: v.string(), // normalized lowercase
     displayName: v.string(),
+    role: v.optional(
+      v.union(
+        v.literal("super_admin"),
+        v.literal("support_admin"),
+        v.literal("finance_admin")
+      )
+    ),
     passwordSalt: v.string(), // 16-byte random hex salt
     passwordHash: v.string(), // PBKDF2-SHA256 100,000-iteration hex hash
     failedAttempts: v.number(),
     lockedUntil: v.optional(v.number()),
     isActive: v.boolean(),
+    createdByUsername: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_username", ["username"]),

@@ -68,12 +68,21 @@ export const upsertAdminAccountRecord = internalMutation({
   args: {
     username: v.string(),
     displayName: v.string(),
+    role: v.optional(
+      v.union(
+        v.literal("super_admin"),
+        v.literal("support_admin"),
+        v.literal("finance_admin")
+      )
+    ),
     passwordSalt: v.string(),
     passwordHash: v.string(),
+    createdByUsername: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const cleanUser = args.username.trim().toLowerCase();
     const now = Date.now();
+    const role = args.role ?? "super_admin";
     const existing = await ctx.db
       .query("admin_web_accounts")
       .withIndex("by_username", (q) => q.eq("username", cleanUser))
@@ -82,6 +91,7 @@ export const upsertAdminAccountRecord = internalMutation({
     if (existing) {
       await ctx.db.patch(existing._id, {
         displayName: args.displayName.trim(),
+        role,
         passwordSalt: args.passwordSalt,
         passwordHash: args.passwordHash,
         failedAttempts: 0,
@@ -89,20 +99,22 @@ export const upsertAdminAccountRecord = internalMutation({
         isActive: true,
         updatedAt: now,
       });
-      return { accountId: existing._id, username: cleanUser, created: false };
+      return { accountId: existing._id, username: cleanUser, role, created: false };
     }
 
     const accountId = await ctx.db.insert("admin_web_accounts", {
       username: cleanUser,
       displayName: args.displayName.trim(),
+      role,
       passwordSalt: args.passwordSalt,
       passwordHash: args.passwordHash,
       failedAttempts: 0,
       isActive: true,
+      createdByUsername: args.createdByUsername,
       createdAt: now,
       updatedAt: now,
     });
-    return { accountId, username: cleanUser, created: true };
+    return { accountId, username: cleanUser, role, created: true };
   },
 });
 
@@ -216,6 +228,7 @@ export const createWebSessionInternal = internalMutation({
     return {
       username: acc.username,
       displayName: acc.displayName,
+      role: acc.role ?? "super_admin",
       expiresAt,
     };
   },
@@ -238,8 +251,58 @@ export const validateWebSessionInternal = internalQuery({
       accountId: acc._id,
       username: acc.username,
       displayName: acc.displayName,
+      role: acc.role ?? "super_admin",
       expiresAt: session.expiresAt,
     };
+  },
+});
+
+export const listWebAdminStaffInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const accounts = await ctx.db.query("admin_web_accounts").order("desc").collect();
+    // STRICT SECURITY: NEVER project passwordHash or passwordSalt!
+    return accounts.map((a) => ({
+      _id: a._id,
+      username: a.username,
+      displayName: a.displayName,
+      role: a.role ?? "super_admin",
+      isActive: a.isActive,
+      createdByUsername: a.createdByUsername ?? "owner",
+      createdAt: a.createdAt,
+    }));
+  },
+});
+
+export const toggleWebAdminStaffStatusInternal = internalMutation({
+  args: {
+    targetAccountId: v.id("admin_web_accounts"),
+    actorAccountId: v.id("admin_web_accounts"),
+    isActive: v.boolean(),
+  },
+  handler: async (ctx, args) => {
+    if (args.targetAccountId === args.actorAccountId) {
+      throw new ConvexError("FORBIDDEN: You cannot deactivate your own admin login.");
+    }
+    const acc = await ctx.db.get(args.targetAccountId);
+    if (!acc) throw new ConvexError("NOT_FOUND: Admin staff account not found.");
+    const now = Date.now();
+    await ctx.db.patch(acc._id, {
+      isActive: args.isActive,
+      failedAttempts: 0,
+      lockedUntil: undefined,
+      updatedAt: now,
+    });
+    if (!args.isActive) {
+      const sessions = await ctx.db
+        .query("admin_web_sessions")
+        .withIndex("by_account", (q) => q.eq("accountId", acc._id))
+        .collect();
+      for (const s of sessions) {
+        if (!s.revokedAt) await ctx.db.patch(s._id, { revokedAt: now });
+      }
+    }
+    return { accountId: acc._id, username: acc.username, isActive: args.isActive };
   },
 });
 

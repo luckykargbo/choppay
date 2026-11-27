@@ -12,9 +12,11 @@ class EnvConfig {
     defaultValue: 'https://lovely-hedgehog-598.convex.cloud',
   );
 
+  /// Public Google OAuth Web Client ID (non-secret; required for Android/iOS OIDC ID token).
   static const String googleWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_CLIENT_ID',
-    defaultValue: '',
+    defaultValue:
+        '596165977401-sv97kmb8t5120hh4ll3918sp34juao74.apps.googleusercontent.com',
   );
 
   static bool get isLiveConvexConfigured =>

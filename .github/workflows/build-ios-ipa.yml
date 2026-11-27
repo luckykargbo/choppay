@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       google_web_client_id:
-        description: 'Public Google OAuth Web Client ID (optional)'
+        description: 'Public Google OAuth Web Client ID'
         required: false
-        default: ''
+        default: '596165977401-sv97kmb8t5120hh4ll3918sp34juao74.apps.googleusercontent.com'
       convex_deployment_url:
         description: 'Convex Cloud Deployment URL'
         required: false

@@ -89,3 +89,42 @@ export const sendQueuedEmail = internalAction({
     }
   },
 });
+
+/**
+ * CLI-only SMTP handshake & credential authentication verifier (`transporter.verify()`).
+ * Tests real TCP/TLS + SMTP LOGIN against the configured mail server without sending an email
+ * and NEVER prints passwords or credentials.
+ */
+export const verifySmtpConnection = internalAction({
+  args: {},
+  handler: async (): Promise<{ verified: boolean; error?: string }> => {
+    const host = getConfiguredEnv(process.env.SMTP_HOST);
+    const portRaw = getConfiguredEnv(process.env.SMTP_PORT);
+    const user = getConfiguredEnv(process.env.SMTP_USER);
+    const pass =
+      getConfiguredEnv(process.env.SMTP_PASS) ??
+      getConfiguredEnv(process.env.SMTP_PASSWORD);
+    if (!host || !portRaw || !user || !pass) {
+      return { verified: false, error: "SMTP credentials incomplete" };
+    }
+    const port = Number(portRaw);
+    const secure = process.env.SMTP_SECURE === "true" || port === 465;
+    try {
+      const transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: { user, pass },
+        connectionTimeout: 15000,
+        greetingTimeout: 10000,
+      });
+      await transporter.verify();
+      return { verified: true };
+    } catch (err) {
+      return {
+        verified: false,
+        error: err instanceof Error ? err.message.slice(0, 250) : String(err),
+      };
+    }
+  },
+});

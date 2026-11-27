@@ -424,6 +424,25 @@ export const updateOrderStatus = mutation({
       throw new ConvexError("VALIDATION_ERROR: Rejection reason is required.");
     }
 
+    // Anti-waste kitchen guard: delivery & pre-order kitchens must NEVER accept or cook
+    // an order before customer funds are verified and locked in ChopPay Escrow.
+    // (Dine-in table sessions settle at the table via QR and are allowed while unpaid.)
+    const isFulfillmentTransition =
+      args.nextStatus === "confirmed" ||
+      args.nextStatus === "preparing" ||
+      args.nextStatus === "ready_for_collection" ||
+      args.nextStatus === "out_for_delivery" ||
+      args.nextStatus === "completed";
+    if (
+      isFulfillmentTransition &&
+      order.orderType !== "dine_in" &&
+      order.paymentStatus !== "paid"
+    ) {
+      throw new ConvexError(
+        "PAYMENT_REQUIRED: Customer has not paid into ChopPay Escrow yet. Do not accept or prepare this order until payment is verified."
+      );
+    }
+
     const now = Date.now();
     await ctx.db.patch(order._id, {
       status: args.nextStatus,

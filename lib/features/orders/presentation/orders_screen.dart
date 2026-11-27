@@ -184,8 +184,10 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
                                   ),
                                 ],
                               ),
-                              if (o.paymentStatus == 'unpaid' ||
-                                  o.paymentStatus == 'failed') ...[
+                              if ((o.paymentStatus == 'unpaid' ||
+                                      o.paymentStatus == 'failed') &&
+                                  o.status != 'cancelled' &&
+                                  o.status != 'rejected') ...[
                                 const SizedBox(height: 10),
                                 OutlinedButton(
                                   onPressed: () => context.push('/payment', extra: {

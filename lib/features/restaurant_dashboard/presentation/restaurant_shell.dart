@@ -290,20 +290,49 @@ class _RestaurantOrdersTabState extends ConsumerState<_RestaurantOrdersTab> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '${o.orderType.replaceAll('_', ' ').toUpperCase()} • ${AppConstants.formatMoney(o.totalAmountMinor)} (${o.paymentStatus})',
+                      '${o.orderType.replaceAll('_', ' ').toUpperCase()} • ${AppConstants.formatMoney(o.totalAmountMinor)} (${o.paymentStatus.toUpperCase()})',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
+                    if (o.orderType != 'dine_in' &&
+                        o.paymentStatus != 'paid' &&
+                        o.status != 'cancelled' &&
+                        o.status != 'rejected') ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: ChopPayColors.warningSurface,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: ChopPayColors.warning.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: const Text(
+                          'AWAITING CUSTOMER PAYMENT — Do not prepare this order until payment is verified in ChopPay Escrow.',
+                          style: TextStyle(
+                            color: ChopPayColors.warning,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 8,
                       runSpacing: 6,
                       children: [
                         if (o.status == 'pending') ...[
-                          ElevatedButton(
-                            style: ElevatedButton.styleFrom(minimumSize: const Size(96, 36)),
-                            onPressed: () => _transition(o.id, 'confirmed'),
-                            child: const Text('Accept'),
-                          ),
+                          if (o.paymentStatus == 'paid' || o.orderType == 'dine_in')
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(minimumSize: const Size(96, 36)),
+                              onPressed: () => _transition(o.id, 'confirmed'),
+                              child: const Text('Accept'),
+                            ),
                           OutlinedButton(
                             style: OutlinedButton.styleFrom(minimumSize: const Size(96, 36)),
                             onPressed: () async {

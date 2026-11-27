@@ -170,6 +170,90 @@ class _OrderTrackingScreenState extends ConsumerState<OrderTrackingScreen> {
                 ),
                 const SizedBox(height: 16),
 
+                // Unpaid Order Action Card — let customer resume & complete payment cleanly!
+                if (order.paymentStatus != 'paid' &&
+                    order.status != 'cancelled' &&
+                    order.status != 'rejected') ...[
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: ChopPayColors.warningSurface,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: ChopPayColors.warning.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Payment Required to Start Order',
+                                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                      color: ChopPayColors.warning,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                              ),
+                            ),
+                            const ChopPayStatusBadge(
+                              label: 'UNPAID',
+                              isWarning: true,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'This order will not be prepared until payment is verified via Orange Money, AfriMoney, Q Money, or Monime Checkout. Once paid, your funds lock safely in ChopPay Escrow and you receive your 6-digit delivery code.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 14),
+                        ChopPayPrimaryButton(
+                          label:
+                              'Complete Payment • ${AppConstants.formatMoney(order.totalAmountMinor)}',
+                          icon: Icons.lock_outline_rounded,
+                          onPressed: () async {
+                            await context.push('/payment', extra: {
+                              'orderId': order.id,
+                              'title':
+                                  '${restaurant?.name ?? order.restaurantName} (${order.orderReference})',
+                              'amountMinor': order.totalAmountMinor,
+                            });
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        Center(
+                          child: TextButton(
+                            onPressed: () async {
+                              try {
+                                await repo.cancelOrderWithEscrowPolicy(
+                                  orderId: order.id,
+                                  reason: 'Cancelled unpaid order by customer',
+                                );
+                                if (mounted) setState(() {});
+                              } catch (e) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              }
+                            },
+                            child: const Text(
+                              'Cancel Unpaid Order',
+                              style: TextStyle(color: ChopPayColors.error),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
                 // ChopPay Escrow Protection & Secret 6-Digit Delivery Release Code
                 if (order.paymentStatus == 'paid' && secretCode != null && secretCode.isNotEmpty) ...[
                   Container(

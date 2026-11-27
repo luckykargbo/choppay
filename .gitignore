@@ -11,8 +11,9 @@ build/
 *.iws
 .idea/
 
-# Node / Convex
+# Node / Convex / Netlify
 node_modules/
+.netlify/
 .env
 .env.local
 .env.*.local

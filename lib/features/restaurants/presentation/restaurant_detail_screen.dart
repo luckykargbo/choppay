@@ -25,7 +25,22 @@ class RestaurantDetailScreen extends ConsumerStatefulWidget {
 class _RestaurantDetailScreenState
     extends ConsumerState<RestaurantDetailScreen> {
   final _menuSearchCtrl = TextEditingController();
+  late Future<Map<String, dynamic>> _detailsFuture;
   bool _isFavourite = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _detailsFuture =
+        ref.read(chopPayRepositoryProvider).getRestaurantDetails(widget.restaurantId);
+  }
+
+  void _reloadDetails() {
+    setState(() {
+      _detailsFuture =
+          ref.read(chopPayRepositoryProvider).getRestaurantDetails(widget.restaurantId);
+    });
+  }
 
   @override
   void dispose() {
@@ -325,7 +340,7 @@ class _RestaurantDetailScreenState
         ],
       ),
       body: FutureBuilder<Map<String, dynamic>>(
-        future: repo.getRestaurantDetails(widget.restaurantId),
+        future: _detailsFuture,
         builder: (ctx, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
             return const ChopPayLoadingView(message: 'Loading menu...');
@@ -333,7 +348,7 @@ class _RestaurantDetailScreenState
           if (snap.hasError || !snap.hasData) {
             return ChopPayErrorState(
               message: snap.error?.toString() ?? 'Could not load restaurant details.',
-              onRetry: () => setState(() {}),
+              onRetry: _reloadDetails,
             );
           }
 
@@ -354,8 +369,14 @@ class _RestaurantDetailScreenState
                       f.categoryName.toLowerCase().contains(query))
                   .toList();
 
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
+          return RefreshIndicator(
+            color: ChopPayColors.primaryGreen,
+            onRefresh: () async {
+              _reloadDetails();
+              await _detailsFuture;
+            },
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
             children: [
               // Cover image & Restaurant Header Card
               Container(
@@ -471,6 +492,7 @@ class _RestaurantDetailScreenState
                   ),
                 ),
             ],
+            ),
           );
         },
       ),

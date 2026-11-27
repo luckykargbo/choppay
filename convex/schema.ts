@@ -137,7 +137,9 @@ export default defineSchema({
         v.literal("food_company")
       )
     ),
-    payoutProviderId: v.optional(v.union(v.literal("m17"), v.literal("m13"))), // Orange Money m17 or Q Money m13
+    payoutProviderId: v.optional(
+      v.union(v.literal("m17"), v.literal("m18"), v.literal("m13"))
+    ), // Orange Money m17, AfriMoney (Africell) m18, or Q Money m13
     payoutAccountNumber: v.optional(v.string()), // Validated Sierra Leone +232 wallet for escrow payouts
     isDemoSeed: v.optional(v.boolean()),
     createdAt: v.number(),
@@ -511,12 +513,13 @@ export default defineSchema({
     paymentChannel: v.optional(
       v.union(
         v.literal("orange_money"),
+        v.literal("afrimoney"),
         v.literal("q_money"),
         v.literal("monime_checkout"),
         v.literal("dev_simulator")
       )
     ),
-    monimeProviderId: v.optional(v.string()), // "m17" (Orange Money), "m13" (QMoney)
+    monimeProviderId: v.optional(v.string()), // "m17" (Orange Money), "m18" (AfriMoney), "m13" (QMoney)
     customerPhoneNumber: v.optional(v.string()), // Validated Sierra Leone +232 mobile money number
     isSimulated: v.boolean(),
     paymentMethodLabel: v.string(),
@@ -940,14 +943,18 @@ export default defineSchema({
     updatedAt: v.number(),
   }).index("by_restaurant", ["restaurantId"]),
 
-  // 41. Merchant Escrow Withdrawal / Payout Requests (Orange Money m17 / Q Money m13)
+  // 41. Merchant Escrow Withdrawal / Payout Requests (Orange Money m17 / AfriMoney m18 / Q Money m13)
   merchant_payouts: defineTable({
     payoutReference: v.string(), // POUT-...
     restaurantId: v.id("restaurants"),
     requestedByProfileId: v.id("profiles"),
     amountMinor: v.number(),
     currencyCode: v.string(), // "SLE"
-    destinationProviderId: v.union(v.literal("m17"), v.literal("m13")),
+    destinationProviderId: v.union(
+      v.literal("m17"),
+      v.literal("m18"),
+      v.literal("m13")
+    ),
     destinationPhoneNumber: v.string(), // E.164 +232XXXXXXXX
     providerPayoutId: v.optional(v.string()),
     status: v.union(

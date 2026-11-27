@@ -150,6 +150,21 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
           ],
         ),
         actions: [
+          Consumer(
+            builder: (context, ref, _) {
+              final count = ref.watch(cartProvider).totalItemCount;
+              if (count == 0) return const SizedBox.shrink();
+              return IconButton(
+                tooltip: 'Open Cart',
+                onPressed: () => context.push('/cart'),
+                icon: Badge(
+                  label: Text('$count'),
+                  backgroundColor: ChopPayColors.primaryGreen,
+                  child: const Icon(Icons.shopping_bag_outlined),
+                ),
+              );
+            },
+          ),
           IconButton(
             tooltip: 'Clear conversation',
             icon: const Icon(Icons.delete_outline_rounded),

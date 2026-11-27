@@ -82,6 +82,27 @@ class GoogleAuthService {
     }
   }
 
+  /// Silently obtains a fresh Google OIDC ID Token when the 1-hour JWT expires.
+  /// Clears Android's cached auth token first so Play Services mints a fresh `exp`.
+  Future<String?> refreshIdTokenSilently() async {
+    try {
+      GoogleSignInAccount? account = _googleSignIn.currentUser;
+      if (account != null) {
+        try {
+          await account.clearAuthCache();
+        } catch (_) {}
+      }
+      account = await _googleSignIn.signInSilently(suppressErrors: true) ?? account;
+      if (account == null) return null;
+      final auth = await account.authentication;
+      final freshToken = auth.idToken;
+      if (freshToken == null || freshToken.isEmpty) return null;
+      return freshToken;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> signOut() async {
     try {
       await _googleSignIn.signOut();

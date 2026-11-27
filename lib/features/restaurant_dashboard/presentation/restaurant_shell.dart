@@ -1689,8 +1689,8 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
                         const SizedBox(height: 10),
                         Text(
                           currentPhone != null
-                              ? 'Payout Wallet: ${currentProv == 'm17' ? 'Orange Money (m17)' : 'Q Money (m13)'} • $currentPhone'
-                              : 'Set your Orange Money (m17) or Q Money (m13) number to receive released escrow payouts.',
+                              ? 'Payout Wallet: ${currentProv == 'm17' ? 'Orange Money (m17)' : currentProv == 'm18' ? 'AfriMoney / Africell (m18)' : 'Q Money (m13)'} • $currentPhone'
+                              : 'Set your Orange Money (m17), AfriMoney (m18), or Q Money (m13) number to receive released escrow payouts.',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                         const SizedBox(height: 10),
@@ -1725,6 +1725,10 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
                                               DropdownMenuItem(
                                                 value: 'm17',
                                                 child: Text('Orange Money SL (m17)'),
+                                              ),
+                                              DropdownMenuItem(
+                                                value: 'm18',
+                                                child: Text('AfriMoney / Africell SL (m18)'),
                                               ),
                                               DropdownMenuItem(
                                                 value: 'm13',

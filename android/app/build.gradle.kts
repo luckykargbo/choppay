@@ -26,6 +26,10 @@ android {
         release {
             // Signing with the debug keys for testing installs until a production Play Store keystore is configured.
             signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }

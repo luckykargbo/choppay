@@ -947,7 +947,7 @@ export const getMerchantWalletAndEscrows = query({
 export const updateMerchantPayoutAccount = mutation({
   args: {
     restaurantId: v.id("restaurants"),
-    payoutProviderId: v.union(v.literal("m17"), v.literal("m13")),
+    payoutProviderId: v.union(v.literal("m17"), v.literal("m18"), v.literal("m13")),
     payoutAccountNumber: v.string(),
   },
   handler: async (ctx, args) => {
@@ -997,7 +997,7 @@ export const requestMerchantPayout = mutation({
     const restaurant = await ctx.db.get(args.restaurantId);
     if (!restaurant?.payoutProviderId || !restaurant.payoutAccountNumber) {
       throw new ConvexError(
-        "PAYOUT_ACCOUNT_MISSING: Configure your Orange Money (m17) or Q Money (m13) payout number first."
+        "PAYOUT_ACCOUNT_MISSING: Configure your Orange Money (m17), AfriMoney (m18), or Q Money (m13) payout number first."
       );
     }
 
@@ -1115,7 +1115,7 @@ export const dispatchMerchantMonimePayout = internalAction({
       payoutReference: string;
       amountMinor: number;
       currencyCode: string;
-      destinationProviderId: "m17" | "m13";
+      destinationProviderId: "m17" | "m18" | "m13";
       destinationPhoneNumber: string;
     } | null;
     if (!payout) return { dispatched: false, status: "missing" };

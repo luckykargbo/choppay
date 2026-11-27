@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../features/admin_dashboard/presentation/admin_shell.dart';
 import '../../features/authentication/presentation/auth_screen.dart';
 import '../../features/authentication/presentation/welcome_screen.dart';
 import '../../features/authentication/providers/auth_provider.dart';
@@ -19,9 +18,9 @@ import '../../features/restaurants/presentation/restaurant_detail_screen.dart';
 import '../../features/table_sessions/presentation/table_session_screen.dart';
 import '../../data/models/choppay_models.dart';
 
-/// Maps a verified user's account type to their default landing shell.
+/// Maps a verified mobile user's account type to their landing shell.
+/// Administrator governance is intentionally web-only (never exposed in the mobile app).
 String homeRouteForRole(AccountType? role) {
-  if (role == AccountType.admin) return '/admin';
   if (role == AccountType.restaurantOwner ||
       role == AccountType.business ||
       role == AccountType.staff) {
@@ -85,9 +84,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         return homeRouteForRole(authState.profile?.accountType);
       }
 
-      // Enforce admin route guard at navigation layer (also enforced on Convex backend!)
-      if (path.startsWith('/admin') &&
-          authState.profile?.accountType != AccountType.admin) {
+      // Administrator dashboard is strictly web-only (`https://lovely-hedgehog-598.convex.site/admin`)
+      if (path.startsWith('/admin')) {
         return authState.isAuthenticated
             ? homeRouteForRole(authState.profile?.accountType)
             : '/welcome';
@@ -124,10 +122,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/restaurant',
         builder: (_, __) => const RestaurantShell(),
-      ),
-      GoRoute(
-        path: '/admin',
-        builder: (_, __) => const AdminShell(),
       ),
       GoRoute(
         path: '/restaurant/:id',

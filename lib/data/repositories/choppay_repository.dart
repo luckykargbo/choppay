@@ -1,10 +1,18 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/services/convex_client_service.dart';
+import '../../core/services/google_auth_service.dart';
 import '../models/choppay_models.dart';
 
+final googleAuthServiceProvider = Provider<GoogleAuthService>((ref) {
+  return GoogleAuthService();
+});
+
 final convexClientProvider = Provider<ConvexClientService>((ref) {
-  return ConvexClientService();
+  final googleAuth = ref.watch(googleAuthServiceProvider);
+  return ConvexClientService(
+    onRefreshAuthToken: () => googleAuth.refreshIdTokenSilently(),
+  );
 });
 
 final chopPayRepositoryProvider = Provider<ChopPayRepository>((ref) {
@@ -166,6 +174,8 @@ class ChopPayRepository {
     String? phoneNumber,
     String? defaultCity,
     String? defaultDistrict,
+    String? avatarStorageId,
+    bool removeAvatar = false,
   }) async {
     final res = await _convex.mutation('profiles:updateProfile', {
       if (fullName != null && fullName.isNotEmpty) 'fullName': fullName,
@@ -173,6 +183,9 @@ class ChopPayRepository {
       if (defaultCity != null && defaultCity.isNotEmpty) 'defaultCity': defaultCity,
       if (defaultDistrict != null && defaultDistrict.isNotEmpty)
         'defaultDistrict': defaultDistrict,
+      if (avatarStorageId != null && avatarStorageId.isNotEmpty)
+        'avatarStorageId': avatarStorageId,
+      if (removeAvatar) 'removeAvatar': true,
     });
     return UserProfile.fromJson(Map<String, dynamic>.from(res as Map));
   }

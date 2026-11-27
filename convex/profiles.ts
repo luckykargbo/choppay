@@ -33,8 +33,8 @@ export const syncGoogleProfile = mutation({
         throw new ConvexError("ACCOUNT_SUSPENDED: Contact ChopPay support.");
       }
       await ctx.db.patch(existing._id, {
-        fullName: args.fullName ?? identity.name ?? existing.fullName,
-        avatarUrl: args.avatarUrl ?? identity.pictureUrl ?? existing.avatarUrl,
+        fullName: existing.fullName || args.fullName || identity.name || existing.email.split("@")[0],
+        avatarUrl: existing.avatarUrl ?? args.avatarUrl ?? identity.pictureUrl,
         updatedAt: now,
       });
       return await ctx.db.get(existing._id);
@@ -322,6 +322,8 @@ export const updateProfile = mutation({
     phoneNumber: v.optional(v.string()),
     defaultCity: v.optional(v.string()),
     defaultDistrict: v.optional(v.string()),
+    avatarStorageId: v.optional(v.id("_storage")),
+    removeAvatar: v.optional(v.boolean()),
     notificationPreferences: v.optional(
       v.object({
         orderUpdates: v.boolean(),
@@ -332,6 +334,17 @@ export const updateProfile = mutation({
   },
   handler: async (ctx, args) => {
     const profile = await requireProfile(ctx);
+    let resolvedAvatarUrl: string | undefined = undefined;
+    if (args.avatarStorageId) {
+      const url = await ctx.storage.getUrl(args.avatarStorageId);
+      if (!url) {
+        throw new ConvexError(
+          "UPLOAD_ERROR: Uploaded profile image could not be resolved from storage."
+        );
+      }
+      resolvedAvatarUrl = url;
+    }
+
     await ctx.db.patch(profile._id, {
       ...(args.fullName !== undefined ? { fullName: args.fullName.trim() } : {}),
       ...(args.phoneNumber !== undefined
@@ -343,6 +356,11 @@ export const updateProfile = mutation({
       ...(args.defaultDistrict !== undefined
         ? { defaultDistrict: args.defaultDistrict.trim() }
         : {}),
+      ...(resolvedAvatarUrl !== undefined
+        ? { avatarUrl: resolvedAvatarUrl }
+        : args.removeAvatar
+          ? { avatarUrl: undefined }
+          : {}),
       ...(args.notificationPreferences !== undefined
         ? { notificationPreferences: args.notificationPreferences }
         : {}),

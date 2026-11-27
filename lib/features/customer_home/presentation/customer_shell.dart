@@ -51,39 +51,48 @@ class _CustomerShellState extends ConsumerState<CustomerShell> {
       const CustomerProfileScreen(),
     ];
 
+    // Hide floating QR & Cart buttons on AI Chat (tab 2) so they never block
+    // the chat composer/Send button, and hide Scan QR on Profile (tab 4) where
+    // Profile already includes a dedicated "Scan Table QR Code" tile.
+    final showScanQrFab = _currentIndex != 2 && _currentIndex != 4;
+    final showCartFab = cartCount > 0 && _currentIndex != 2;
+
     return Scaffold(
       body: IndexedStack(index: _currentIndex, children: screens),
-      floatingActionButton: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (cartCount > 0) ...[
-            FloatingActionButton.small(
-              heroTag: 'cart_fab',
-              backgroundColor: ChopPayColors.darkGreen,
-              foregroundColor: ChopPayColors.white,
-              onPressed: () => context.push('/cart'),
-              child: Badge(
-                label: Text('$cartCount'),
-                backgroundColor: ChopPayColors.primaryGreen,
-                child: const Icon(Icons.shopping_bag_outlined, size: 20),
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
-          FloatingActionButton.extended(
-            heroTag: 'qr_scan_fab',
-            backgroundColor: ChopPayColors.primaryGreen,
-            foregroundColor: ChopPayColors.white,
-            elevation: 2,
-            onPressed: () => context.push('/qr-scanner'),
-            icon: const Icon(Icons.qr_code_scanner_rounded),
-            label: const Text(
-              'Scan QR',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
-        ],
-      ),
+      floatingActionButton: (showCartFab || showScanQrFab)
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (showCartFab) ...[
+                  FloatingActionButton.small(
+                    heroTag: 'cart_fab',
+                    backgroundColor: ChopPayColors.darkGreen,
+                    foregroundColor: ChopPayColors.white,
+                    onPressed: () => context.push('/cart'),
+                    child: Badge(
+                      label: Text('$cartCount'),
+                      backgroundColor: ChopPayColors.primaryGreen,
+                      child: const Icon(Icons.shopping_bag_outlined, size: 20),
+                    ),
+                  ),
+                  if (showScanQrFab) const SizedBox(height: 10),
+                ],
+                if (showScanQrFab)
+                  FloatingActionButton.extended(
+                    heroTag: 'qr_scan_fab',
+                    backgroundColor: ChopPayColors.primaryGreen,
+                    foregroundColor: ChopPayColors.white,
+                    elevation: 2,
+                    onPressed: () => context.push('/qr-scanner'),
+                    icon: const Icon(Icons.qr_code_scanner_rounded),
+                    label: const Text(
+                      'Scan QR',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+              ],
+            )
+          : null,
       bottomNavigationBar: NavigationBar(
         backgroundColor: ChopPayColors.white,
         indicatorColor: ChopPayColors.subtleSuccessGreen,

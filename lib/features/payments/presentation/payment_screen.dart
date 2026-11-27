@@ -317,9 +317,11 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
 
                     final icon = channel == 'orange_money'
                         ? Icons.phone_android_rounded
-                        : channel == 'q_money'
-                            ? Icons.smartphone_rounded
-                            : Icons.account_balance_wallet_outlined;
+                        : channel == 'afrimoney'
+                            ? Icons.mobile_friendly_rounded
+                            : channel == 'q_money'
+                                ? Icons.smartphone_rounded
+                                : Icons.account_balance_wallet_outlined;
 
                     return Container(
                       margin: const EdgeInsets.only(bottom: 10),
@@ -397,8 +399,12 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                     decoration: InputDecoration(
                       labelText: _selectedChannel == 'orange_money'
                           ? 'Orange Money Phone Number (+232) *'
-                          : 'Q Money Phone Number (+232) *',
-                      hintText: '+232 76 123 456',
+                          : _selectedChannel == 'afrimoney'
+                              ? 'AfriMoney / Africell Phone Number (+232) *'
+                              : 'Q Money Phone Number (+232) *',
+                      hintText: _selectedChannel == 'afrimoney'
+                          ? '+232 77 123 456'
+                          : '+232 76 123 456',
                       prefixIcon: const Icon(Icons.phone_outlined),
                     ),
                   ),
@@ -420,7 +426,9 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
                           child: Text(
                             _selectedChannel == 'orange_money'
                                 ? 'Orange Money SL (m17): Enter your active Orange Money number. Monime will issue a one-time USSD payment code to authorize with your Orange Money PIN.'
-                                : 'Q Money SL (m13): Enter your active Q Money number. Monime will issue a one-time USSD payment code to authorize with your Q Money PIN.',
+                                : _selectedChannel == 'afrimoney'
+                                    ? 'AfriMoney / Africell Money SL (m18): Enter your active Africell number. Monime will issue a one-time USSD payment code to authorize with your AfriMoney PIN.'
+                                    : 'Q Money SL (m13): Enter your active Q Money number. Monime will issue a one-time USSD payment code to authorize with your Q Money PIN.',
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
                         ),

@@ -26,8 +26,9 @@ const PAYMENT_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
  * unsupported methods and clearly distinguishes live Monime vs Development Simulator.
  *
  * Verified Monime Sierra Leone provider IDs (docs.monime.io):
- * - Orange Money: m17 (Payment Codes API & Checkout Sessions)
- * - Q Money:      m13 (Payment Codes API & Checkout Sessions)
+ * - Orange Money:             m17 (Payment Codes API & Checkout Sessions)
+ * - AfriMoney (Africell SL):  m18 (Payment Codes API & Checkout Sessions)
+ * - Q Money:                  m13 (Payment Codes API & Checkout Sessions)
  */
 export const getPaymentProviderConfig = query({
   args: {},
@@ -45,7 +46,7 @@ export const getPaymentProviderConfig = query({
         provider: "monime" as const,
         isSimulated: false,
         webhookSecretConfigured: hasWebhookSecret,
-        displayName: "Monime Sierra Leone (Orange Money, Q Money & Banks)",
+        displayName: "Monime Sierra Leone (Orange Money, AfriMoney, Q Money & Banks)",
         currencyCode: "SLE",
         currencyDisplay: "NLe",
         methods: [
@@ -56,6 +57,15 @@ export const getPaymentProviderConfig = query({
             requiresPhoneNumber: true,
             label: "Orange Money SL",
             subtitle: "Direct Monime Payment Code (m17) — Enter your +232 Orange number",
+            isSimulated: false,
+          },
+          {
+            id: "afrimoney",
+            channel: "afrimoney",
+            monimeProviderId: "m18",
+            requiresPhoneNumber: true,
+            label: "AfriMoney (Africell Money SL)",
+            subtitle: "Direct Monime Payment Code (m18) — Enter your +232 Africell number",
             isSimulated: false,
           },
           {
@@ -73,7 +83,7 @@ export const getPaymentProviderConfig = query({
             monimeProviderId: null,
             requiresPhoneNumber: false,
             label: "Monime Hosted Checkout",
-            subtitle: "Orange Money, Q Money, AfriMoney, SLCB, Rokel & GTBank",
+            subtitle: "Orange Money, AfriMoney, Q Money, SLCB, Rokel & GTBank",
             isSimulated: false,
           },
         ],
@@ -95,6 +105,15 @@ export const getPaymentProviderConfig = query({
           requiresPhoneNumber: true,
           label: "[SIMULATION] Orange Money SL (m17)",
           subtitle: "Dev test mode — validates +232 phone & simulates Monime m17 flow",
+          isSimulated: true,
+        },
+        {
+          id: "afrimoney",
+          channel: "afrimoney",
+          monimeProviderId: "m18",
+          requiresPhoneNumber: true,
+          label: "[SIMULATION] AfriMoney / Africell SL (m18)",
+          subtitle: "Dev test mode — validates +232 phone & simulates Monime m18 flow",
           isSimulated: true,
         },
         {
@@ -138,6 +157,7 @@ export const preparePayment = internalMutation({
     paymentChannel: v.optional(
       v.union(
         v.literal("orange_money"),
+        v.literal("afrimoney"),
         v.literal("q_money"),
         v.literal("monime_checkout"),
         v.literal("dev_simulator")
@@ -171,17 +191,27 @@ export const preparePayment = internalMutation({
     const monimeProviderId =
       channel === "orange_money"
         ? "m17"
+        : channel === "afrimoney"
+        ? "m18"
         : channel === "q_money"
         ? "m13"
         : undefined;
 
     let validatedPhone: string | undefined;
-    if (channel === "orange_money" || channel === "q_money") {
+    if (
+      channel === "orange_money" ||
+      channel === "afrimoney" ||
+      channel === "q_money"
+    ) {
       if (!args.customerPhoneNumber?.trim()) {
+        const providerName =
+          channel === "orange_money"
+            ? "Orange Money"
+            : channel === "afrimoney"
+            ? "AfriMoney (Africell Money)"
+            : "Q Money";
         throw new ConvexError(
-          `VALIDATION_ERROR: Customer mobile number is required for ${
-            channel === "orange_money" ? "Orange Money" : "Q Money"
-          }.`
+          `VALIDATION_ERROR: Customer mobile number is required for ${providerName}.`
         );
       }
       validatedPhone = normalizeSierraLeonePhone(args.customerPhoneNumber);
@@ -684,9 +714,9 @@ export const finalizeVerifiedPayment = internalMutation({
         dedupeKey: `receipt_${receiptNumber}`,
         toEmail: customer.email,
         templateType: "payment_receipt",
-        subject: `${payment.isSimulated ? "[SIMULATION] " : ""}ChopPay Digital Receipt ${receiptNumber}`,
-        textBody: `Thank you for using ChopPay Sierra Leone. Receipt ${receiptNumber} for NLe ${(payment.amountMinor / 100).toFixed(2)} at ${restaurant?.name ?? "ChopPay"} has been verified (Ref: ${payment.transactionReference}).${escrowText}`,
-        htmlBody: `<h2>ChopPay Digital Receipt</h2><p><strong>Receipt:</strong> ${receiptNumber}</p><p><strong>Restaurant:</strong> ${restaurant?.name ?? "ChopPay"}</p><p><strong>Amount Paid:</strong> NLe ${(payment.amountMinor / 100).toFixed(2)}</p><p><strong>Reference:</strong> ${payment.transactionReference}</p>${escrowHtml}${payment.isSimulated ? "<p><em>Development Simulation — No real money transferred.</em></p>" : ""}`,
+        subject: `${payment.isSimulated ? "[SIMULATION] " : ""}ChopPay Order Confirmed & Receipt ${receiptNumber}`,
+        textBody: `Your ChopPay payment has been verified and your order is confirmed. Receipt ${receiptNumber} for NLe ${(payment.amountMinor / 100).toFixed(2)} at ${restaurant?.name ?? "ChopPay"} (Ref: ${payment.transactionReference}).${escrowText}`,
+        htmlBody: `<h2>Order Confirmed & Digital Receipt</h2><p><strong>Receipt:</strong> ${receiptNumber}</p><p><strong>Restaurant:</strong> ${restaurant?.name ?? "ChopPay"}</p><p><strong>Amount Paid:</strong> NLe ${(payment.amountMinor / 100).toFixed(2)}</p><p><strong>Reference:</strong> ${payment.transactionReference}</p>${escrowHtml}${payment.isSimulated ? "<p><em>Development Simulation — No real money transferred.</em></p>" : ""}`,
       });
     }
 
@@ -799,7 +829,7 @@ export const getPaymentByProviderSessionInternal = internalQuery({
 
 /**
  * Initiates a payment via:
- * 1. Monime Payment Codes API (`/v1/payment-codes`) for Orange Money (`m17`) or Q Money (`m13`)
+ * 1. Monime Payment Codes API (`/v1/payment-codes`) for Orange Money (`m17`), AfriMoney (`m18`), or Q Money (`m13`)
  * 2. Monime Checkout Sessions API (`/v1/checkout-sessions`) for hosted multi-channel checkout
  * 3. Clearly-labelled Development Payment Simulator when Monime env vars are not configured.
  */
@@ -812,6 +842,7 @@ export const initiatePayment = action({
     paymentChannel: v.optional(
       v.union(
         v.literal("orange_money"),
+        v.literal("afrimoney"),
         v.literal("q_money"),
         v.literal("monime_checkout"),
         v.literal("dev_simulator")
@@ -858,7 +889,9 @@ export const initiatePayment = action({
 
     if (!useMonime) {
       const simCode =
-        channel === "orange_money" || channel === "q_money"
+        channel === "orange_money" ||
+        channel === "afrimoney" ||
+        channel === "q_money"
           ? `SIM-${payment.transactionReference.slice(-6)}`
           : undefined;
       const updated = await ctx.runMutation(
@@ -880,9 +913,18 @@ export const initiatePayment = action({
     }
 
     // === LIVE MONIME INTEGRATION (docs.monime.io) ===
-    // Route A: Orange Money (m17) or Q Money (m13) via Monime Payment Codes API
-    if (channel === "orange_money" || channel === "q_money") {
-      const providerId = channel === "orange_money" ? "m17" : "m13";
+    // Route A: Orange Money (m17), AfriMoney / Africell (m18), or Q Money (m13) via Monime Payment Codes API
+    if (
+      channel === "orange_money" ||
+      channel === "afrimoney" ||
+      channel === "q_money"
+    ) {
+      const providerId =
+        channel === "orange_money"
+          ? "m17"
+          : channel === "afrimoney"
+          ? "m18"
+          : "m13";
       const response = await fetch("https://api.monime.io/v1/payment-codes", {
         method: "POST",
         headers: {
@@ -1070,6 +1112,7 @@ export const verifyMonimePaymentStatus = action({
 
     const isPaymentCode =
       payment.paymentChannel === "orange_money" ||
+      payment.paymentChannel === "afrimoney" ||
       payment.paymentChannel === "q_money";
     const endpoint = isPaymentCode
       ? `https://api.monime.io/v1/payment-codes/${encodeURIComponent(payment.providerSessionId)}`

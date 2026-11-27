@@ -268,16 +268,9 @@ export const createOrderFromCart = mutation({
       metadata: { orderReference, totalAmountMinor, orderType: args.orderType },
     });
 
-    if (profile.email) {
-      await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
-        dedupeKey: `order_created_${orderReference}`,
-        toEmail: profile.email,
-        templateType: "order_confirmation",
-        subject: `ChopPay Order Created — ${orderReference}`,
-        textBody: `Your ${args.orderType.replace("_", " ")} order ${orderReference} at ${restaurant.name} (NLe ${(totalAmountMinor / 100).toFixed(2)}) has been created.`,
-        htmlBody: `<h2>Order Created: ${orderReference}</h2><p><strong>Restaurant:</strong> ${restaurant.name}</p><p><strong>Total:</strong> NLe ${(totalAmountMinor / 100).toFixed(2)}</p>`,
-      });
-    }
+    // IMPORTANT: Do NOT email an order confirmation or receipt while paymentStatus is "unpaid".
+    // Verified Order Confirmation, Digital Receipt, and the 6-digit Escrow Delivery Code are
+    // dispatched strictly inside `payments.ts` AFTER payment succeeds.
 
     return await ctx.db.get(orderId);
   },

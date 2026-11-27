@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireAdmin, slugify, writeAuditLog } from "./lib/auth";
 
@@ -387,5 +387,40 @@ export const listAuditLogs = query({
       .withIndex("by_created_at")
       .order("desc")
       .take(100);
+  },
+});
+
+/**
+ * Owner-only internal mutation to grant administrator privileges to a verified Google account.
+ * NEVER exposed as a public mutation — runnable only via Convex Dashboard or authenticated CLI.
+ */
+export const promoteUserToAdminByEmail = internalMutation({
+  args: { email: v.string() },
+  handler: async (ctx, args) => {
+    const cleanEmail = args.email.trim().toLowerCase();
+    const profile = await ctx.db
+      .query("profiles")
+      .withIndex("by_email", (q) => q.eq("email", cleanEmail))
+      .first();
+    if (!profile) {
+      throw new ConvexError(
+        `NOT_FOUND: No ChopPay profile found for ${cleanEmail}. Sign in once with Google first.`
+      );
+    }
+    const now = Date.now();
+    await ctx.db.patch(profile._id, {
+      accountType: "admin",
+      onboardingCompleted: true,
+      status: "active",
+      updatedAt: now,
+    });
+    await writeAuditLog(ctx, {
+      actorProfileId: profile._id,
+      action: "admin.promoted_via_owner_cli",
+      entityType: "profiles",
+      entityId: profile._id,
+      metadata: { email: cleanEmail },
+    });
+    return { profileId: profile._id, email: cleanEmail, accountType: "admin" };
   },
 });

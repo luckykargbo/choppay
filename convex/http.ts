@@ -2,8 +2,39 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getConfiguredEnv } from "./lib/env";
+import { renderChopPayAdminPortalHtml } from "./adminWebPortal";
 
 const http = httpRouter();
+
+/**
+ * Dedicated ChopPay Administrator Web Panel (`GET /admin`).
+ * Hosted directly on Convex Cloud with Google OAuth Sign-In and strict server-side `requireAdmin`.
+ */
+const adminPortalHandler = httpAction(async (_ctx, request) => {
+  const url = new URL(request.url);
+  const convexCloudUrl = url.origin.replace(".convex.site", ".convex.cloud");
+  const googleClientId =
+    getConfiguredEnv(process.env.GOOGLE_CLIENT_ID) ??
+    "596165977401-sv97kmb8t5120hh4ll3918sp34juao74.apps.googleusercontent.com";
+
+  return new Response(
+    renderChopPayAdminPortalHtml({
+      googleClientId,
+      convexCloudUrl,
+    }),
+    {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+      },
+    }
+  );
+});
+
+http.route({ path: "/admin", method: "GET", handler: adminPortalHandler });
+http.route({ path: "/admin/", method: "GET", handler: adminPortalHandler });
 
 /**
  * Health check endpoint for uptime monitoring.

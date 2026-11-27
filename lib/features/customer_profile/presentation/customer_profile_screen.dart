@@ -1,21 +1,143 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/services/media_upload_service.dart';
 import '../../../core/theme/choppay_colors.dart';
 import '../../../data/models/choppay_models.dart';
 import '../../../data/repositories/choppay_repository.dart';
 import '../../authentication/providers/auth_provider.dart';
 
 /// Screen 5.16 — Customer Account & Profile
-/// Supports profile updates (profiles:updateProfile) and employee invitation
-/// redemption (staff:acceptEmployeeInvitation) synced with Convex Cloud.
-class CustomerProfileScreen extends ConsumerWidget {
+/// Supports profile picture upload to Convex Cloud Storage, profile updates
+/// (`profiles:updateProfile`), and employee invitation redemption synced with Convex.
+class CustomerProfileScreen extends ConsumerStatefulWidget {
   const CustomerProfileScreen({super.key});
+
+  @override
+  ConsumerState<CustomerProfileScreen> createState() =>
+      _CustomerProfileScreenState();
+}
+
+class _CustomerProfileScreenState extends ConsumerState<CustomerProfileScreen> {
+  bool _uploadingAvatar = false;
+
+  Future<void> _pickAndUploadAvatar(ImageSource source) async {
+    if (_uploadingAvatar) return;
+    setState(() => _uploadingAvatar = true);
+    try {
+      final storageId = await ref
+          .read(mediaUploadServiceProvider)
+          .pickAndUploadImage(source: source);
+      if (storageId == null || !mounted) return;
+      await ref
+          .read(chopPayRepositoryProvider)
+          .updateProfile(avatarStorageId: storageId);
+      await ref.read(authControllerProvider.notifier).refreshProfileBundle();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Profile picture updated!')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update photo: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _uploadingAvatar = false);
+    }
+  }
+
+  Future<void> _removeAvatar() async {
+    if (_uploadingAvatar) return;
+    setState(() => _uploadingAvatar = true);
+    try {
+      await ref.read(chopPayRepositoryProvider).updateProfile(removeAvatar: true);
+      await ref.read(authControllerProvider.notifier).refreshProfileBundle();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Profile picture removed.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not remove photo: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _uploadingAvatar = false);
+    }
+  }
+
+  Future<void> _openAvatarSheet(UserProfile? profile) async {
+    if (profile == null) {
+      context.push('/auth');
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: ChopPayColors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Update Profile Picture',
+                    style: Theme.of(ctx).textTheme.titleMedium,
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_camera_outlined,
+                    color: ChopPayColors.secondaryGreen),
+                title: const Text('Take a Photo'),
+                subtitle: const Text('Use your phone camera'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickAndUploadAvatar(ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined,
+                    color: ChopPayColors.secondaryGreen),
+                title: const Text('Choose from Gallery'),
+                subtitle: const Text('Select a photo from your device'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickAndUploadAvatar(ImageSource.gallery);
+                },
+              ),
+              if (profile.avatarUrl != null && profile.avatarUrl!.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline_rounded,
+                      color: ChopPayColors.error),
+                  title: const Text(
+                    'Remove Current Photo',
+                    style: TextStyle(color: ChopPayColors.error),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _removeAvatar();
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   Future<void> _openEditProfileDialog(
     BuildContext context,
-    WidgetRef ref,
     UserProfile profile,
   ) async {
     final nameCtrl = TextEditingController(text: profile.fullName);
@@ -103,10 +225,7 @@ class CustomerProfileScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _openAcceptInviteDialog(
-    BuildContext context,
-    WidgetRef ref,
-  ) async {
+  Future<void> _openAcceptInviteDialog(BuildContext context) async {
     final tokenCtrl = TextEditingController();
     await showDialog<void>(
       context: context,
@@ -174,7 +293,7 @@ class CustomerProfileScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final auth = ref.watch(authControllerProvider);
     final profile = auth.profile;
 
@@ -186,12 +305,12 @@ class CustomerProfileScreen extends ConsumerWidget {
             IconButton(
               tooltip: 'Edit Profile',
               icon: const Icon(Icons.edit_outlined),
-              onPressed: () => _openEditProfileDialog(context, ref, profile),
+              onPressed: () => _openEditProfileDialog(context, profile),
             ),
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
         children: [
           Container(
             padding: const EdgeInsets.all(18),
@@ -202,16 +321,52 @@ class CustomerProfileScreen extends ConsumerWidget {
             ),
             child: Row(
               children: [
-                CircleAvatar(
-                  radius: 30,
-                  backgroundColor: ChopPayColors.subtleSuccessGreen,
-                  backgroundImage: profile?.avatarUrl != null
-                      ? NetworkImage(profile!.avatarUrl!)
-                      : null,
-                  child: profile?.avatarUrl == null
-                      ? const Icon(Icons.person_rounded,
-                          size: 30, color: ChopPayColors.darkGreen)
-                      : null,
+                GestureDetector(
+                  onTap: _uploadingAvatar ? null : () => _openAvatarSheet(profile),
+                  child: Stack(
+                    children: [
+                      CircleAvatar(
+                        radius: 32,
+                        backgroundColor: ChopPayColors.subtleSuccessGreen,
+                        backgroundImage:
+                            profile?.avatarUrl != null && profile!.avatarUrl!.isNotEmpty
+                                ? NetworkImage(profile.avatarUrl!)
+                                : null,
+                        child: _uploadingAvatar
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: ChopPayColors.primaryGreen,
+                                ),
+                              )
+                            : (profile?.avatarUrl == null ||
+                                    profile!.avatarUrl!.isEmpty)
+                                ? const Icon(Icons.person_rounded,
+                                    size: 32, color: ChopPayColors.darkGreen)
+                                : null,
+                      ),
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: ChopPayColors.primaryGreen,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: ChopPayColors.white, width: 2),
+                          ),
+                          child: const Icon(
+                            Icons.camera_alt_rounded,
+                            size: 13,
+                            color: ChopPayColors.white,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -228,7 +383,7 @@ class CustomerProfileScreen extends ConsumerWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${auth.selectedCity}, Sierra Leone',
+                        '${auth.selectedCity}, Sierra Leone • Tap photo to update',
                         style: const TextStyle(
                           fontSize: 12,
                           color: ChopPayColors.secondaryGreen,
@@ -251,25 +406,24 @@ class CustomerProfileScreen extends ConsumerWidget {
               subtitle: 'Manage orders, menus, tables & staff',
               onTap: () => context.go('/restaurant'),
             ),
-          if (profile?.accountType == AccountType.admin)
-            _ProfileMenuTile(
-              icon: Icons.admin_panel_settings_outlined,
-              title: 'Switch to Administrator Dashboard',
-              subtitle: 'Verify restaurants, inspect transactions & audit logs',
-              onTap: () => context.go('/admin'),
-            ),
           if (profile != null) ...[
+            _ProfileMenuTile(
+              icon: Icons.add_a_photo_outlined,
+              title: 'Change Profile Picture',
+              subtitle: 'Take a photo or choose from your phone gallery',
+              onTap: () => _openAvatarSheet(profile),
+            ),
             _ProfileMenuTile(
               icon: Icons.person_outline_rounded,
               title: 'Edit Profile Details',
               subtitle: 'Update name, +232 mobile number & default city',
-              onTap: () => _openEditProfileDialog(context, ref, profile),
+              onTap: () => _openEditProfileDialog(context, profile),
             ),
             _ProfileMenuTile(
               icon: Icons.badge_outlined,
               title: 'Accept Restaurant Staff Invite',
               subtitle: 'Enter an employee invitation token to join a team',
-              onTap: () => _openAcceptInviteDialog(context, ref),
+              onTap: () => _openAcceptInviteDialog(context),
             ),
           ],
           _ProfileMenuTile(

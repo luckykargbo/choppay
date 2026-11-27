@@ -129,9 +129,7 @@ class AuthScreen extends ConsumerWidget {
                     context.go('/onboarding');
                   } else {
                     final role = updated.profile?.accountType;
-                    if (role == AccountType.admin) {
-                      context.go('/admin');
-                    } else if (role == AccountType.restaurantOwner ||
+                    if (role == AccountType.restaurantOwner ||
                         role == AccountType.business ||
                         role == AccountType.staff) {
                       context.go('/restaurant');

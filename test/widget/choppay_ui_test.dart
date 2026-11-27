@@ -260,5 +260,21 @@ void main() {
     await tester.pump();
     expect(currentPath(), '/customer');
     expect(find.byType(CustomerShell), findsOneWidget);
+
+    // 7. Floating Scan QR FAB is visible on Home (tab 0) and hidden on AI Chat (tab 2) & Profile (tab 4)
+    expect(find.byType(FloatingActionButton), findsOneWidget);
+    await tester.tap(find.text('AI Chat'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(FloatingActionButton), findsNothing);
+    await tester.tap(find.text('Profile'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(FloatingActionButton), findsNothing);
+    expect(find.text('Change Profile Picture'), findsOneWidget);
+    await tester.tap(find.text('Home'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(FloatingActionButton), findsOneWidget);
   });
 }

@@ -20,7 +20,7 @@ export interface ExtractedFoodFilters {
 
 /**
  * Deterministic natural-language parser tailored for Sierra Leone food discovery.
- * Serves both as primary structured extractor and rock-solid fallback when no external LLM key is set.
+ * Serves both as structured filter extractor and fallback when no external LLM key is set.
  */
 export function parsePromptDeterministically(prompt: string): ExtractedFoodFilters {
   const lower = prompt.toLowerCase();
@@ -93,7 +93,7 @@ export function parsePromptDeterministically(prompt: string): ExtractedFoodFilte
   // Extract food keywords removing conversational stop words
   const stopWords = new Set([
     "find", "me", "restaurants", "restaurant", "near", "where", "can", "i", "get",
-    "good", "want", "what", "food", "buy", "with", "show", "the", "cheapest",
+    "good", "want", "what", "food", "foods", "buy", "with", "show", "the", "cheapest",
     "meals", "meal", "available", "for", "people", "budget", "of", "that", "offers",
     "offer", "offering", "serve", "serves", "serving", "deliver", "delivers",
     "delivering", "delivery", "to", "my", "location", "dine", "in", "pre",
@@ -102,6 +102,9 @@ export function parsePromptDeterministically(prompt: string): ExtractedFoodFilte
     "from", "any", "around", "close", "by", "two", "three", "four", "freetown",
     "bo", "kenema", "makeni", "nearby", "please", "some", "best", "cheap",
     "affordable", "places", "place", "spots", "spot", "option", "options",
+    "menu", "menus", "all", "your", "you", "today", "how", "many", "give", "list",
+    "tell", "about", "explain", "hello", "hi", "hey", "kusheh", "thanks", "thank",
+    "recommend", "recommendation", "popular", "top", "dish", "dishes", "type", "types",
   ]);
 
   const rawTokens = lower
@@ -132,10 +135,12 @@ export const searchDatabaseForAssistant = internalQuery({
   },
   handler: async (ctx, args) => {
     const filters = JSON.parse(args.filtersJson) as ExtractedFoodFilters;
-    let restaurants = await ctx.db
+    const allApprovedRestaurants = await ctx.db
       .query("restaurants")
       .withIndex("by_verification_status", (q) => q.eq("verificationStatus", "approved"))
       .collect();
+
+    let restaurants = allApprovedRestaurants;
 
     if (filters.city) {
       const targetCity = filters.city.toLowerCase();
@@ -160,15 +165,18 @@ export const searchDatabaseForAssistant = internalQuery({
     }
 
     const restaurantMap = new Map(restaurants.map((r) => [r._id, r]));
+    const allApprovedMap = new Map(allApprovedRestaurants.map((r) => [r._id, r]));
     const allFood = await ctx.db.query("food_items").collect();
 
-    let availableFood = allFood.filter(
+    const catalogFood = allFood.filter(
       (f) =>
-        restaurantMap.has(f.restaurantId) &&
+        allApprovedMap.has(f.restaurantId) &&
         f.isAvailable &&
         !f.isSoldOut &&
         !f.isArchived
     );
+
+    let availableFood = catalogFood.filter((f) => restaurantMap.has(f.restaurantId));
 
     if (filters.dietaryTag) {
       availableFood = availableFood.filter((f) =>
@@ -231,8 +239,8 @@ export const searchDatabaseForAssistant = internalQuery({
       budgetMatchedFood.sort((a, b) => b.orderCount - a.orderCount);
     }
 
-    const enrichFood = (f: (typeof availableFood)[number]) => {
-      const rest = restaurantMap.get(f.restaurantId)!;
+    const enrichFood = (f: (typeof catalogFood)[number]) => {
+      const rest = allApprovedMap.get(f.restaurantId)!;
       return {
         _id: f._id,
         restaurantId: f.restaurantId,
@@ -242,6 +250,8 @@ export const searchDatabaseForAssistant = internalQuery({
         imageUrl: f.imageUrl,
         categoryName: f.categoryName,
         isAvailable: f.isAvailable,
+        dietaryTags: f.dietaryTags,
+        orderCount: f.orderCount,
         restaurantName: rest.name,
         restaurantCity: rest.city,
         supportsDelivery: rest.supportsDelivery,
@@ -250,25 +260,58 @@ export const searchDatabaseForAssistant = internalQuery({
       };
     };
 
+    const mapRestaurant = (r: (typeof allApprovedRestaurants)[number]) => ({
+      _id: r._id,
+      name: r.name,
+      cuisineLabel: r.cuisineLabel,
+      city: r.city,
+      address: r.address,
+      averageRating: r.averageRating,
+      reviewCount: r.reviewCount,
+      isOpenNow: r.isOpenNow,
+      logoUrl: r.logoUrl,
+      supportsDelivery: r.supportsDelivery,
+      supportsDineIn: r.supportsDineIn,
+      supportsPreOrder: r.supportsPreOrder,
+    });
+
     return {
       meals: budgetMatchedFood.slice(0, 8).map(enrichFood),
       alternatives: nearbyPriceAlternatives.slice(0, 4).map(enrichFood),
-      restaurants: restaurants.slice(0, 6).map((r) => ({
-        _id: r._id,
-        name: r.name,
-        cuisineLabel: r.cuisineLabel,
-        city: r.city,
-        address: r.address,
-        averageRating: r.averageRating,
-        reviewCount: r.reviewCount,
-        isOpenNow: r.isOpenNow,
-        logoUrl: r.logoUrl,
-        supportsDelivery: r.supportsDelivery,
-        supportsDineIn: r.supportsDineIn,
-        supportsPreOrder: r.supportsPreOrder,
-      })),
+      restaurants: restaurants.slice(0, 6).map(mapRestaurant),
+      catalogTotalMeals: catalogFood.length,
+      catalogTotalRestaurants: allApprovedRestaurants.length,
+      catalogSnapshotMeals: [...catalogFood]
+        .sort((a, b) => b.orderCount - a.orderCount)
+        .slice(0, 25)
+        .map(enrichFood),
+      catalogSnapshotRestaurants: allApprovedRestaurants
+        .slice(0, 12)
+        .map(mapRestaurant),
       perPersonBudgetMinor,
     };
+  },
+});
+
+export const getRecentHistoryInternal = internalQuery({
+  args: {
+    conversationId: v.id("ai_conversations"),
+    customerProfileId: v.id("profiles"),
+  },
+  handler: async (ctx, args) => {
+    const conv = await ctx.db.get(args.conversationId);
+    if (!conv || conv.customerProfileId !== args.customerProfileId) {
+      return [];
+    }
+    const msgs = await ctx.db
+      .query("ai_messages")
+      .withIndex("by_conversation", (q) => q.eq("conversationId", args.conversationId))
+      .order("desc")
+      .take(10);
+    return msgs.reverse().map((m) => ({
+      sender: m.sender,
+      text: m.text,
+    }));
   },
 });
 
@@ -321,11 +364,96 @@ export const saveAssistantExchange = internalMutation({
   },
 });
 
+interface CatalogMeal {
+  _id: Id<"food_items">;
+  restaurantId: Id<"restaurants">;
+  name: string;
+  description: string;
+  priceMinor: number;
+  categoryName: string;
+  dietaryTags?: string[];
+  orderCount?: number;
+  restaurantName: string;
+  restaurantCity: string;
+  supportsDelivery: boolean;
+  supportsDineIn: boolean;
+  supportsPreOrder: boolean;
+}
+
+interface CatalogRestaurant {
+  _id: Id<"restaurants">;
+  name: string;
+  cuisineLabel: string;
+  city: string;
+  address: string;
+  averageRating: number;
+  reviewCount: number;
+  isOpenNow: boolean;
+  supportsDelivery: boolean;
+  supportsDineIn: boolean;
+  supportsPreOrder: boolean;
+}
+
+function buildSystemInstruction(
+  catalogMeals: CatalogMeal[],
+  catalogRestaurants: CatalogRestaurant[],
+  totalMeals: number,
+  totalRestaurants: number
+): string {
+  const restaurantLines = catalogRestaurants
+    .map(
+      (r) =>
+        `- ${r.name} [id:${r._id}] (${r.cuisineLabel}, ${r.city}, Rating ${r.averageRating.toFixed(1)}, ${r.isOpenNow ? "Open" : "Closed"}, Delivery:${r.supportsDelivery ? "Yes" : "No"}, DineIn:${r.supportsDineIn ? "Yes" : "No"}, PreOrder:${r.supportsPreOrder ? "Yes" : "No"})`
+    )
+    .join("\n");
+
+  const mealLines = catalogMeals
+    .map(
+      (m) =>
+        `- ${m.name} [id:${m._id}] at ${m.restaurantName} (${m.restaurantCity}) — NLe ${(m.priceMinor / 100).toFixed(2)} | Category: ${m.categoryName} | ${m.description}`
+    )
+    .join("\n");
+
+  return [
+    "You are ChopPay AI, a warm, natural, conversational Sierra Leonean food concierge inside the ChopPay app.",
+    "You help customers discover real meals, compare menus, explain Sierra Leonean & international dishes, recommend today's best picks, answer questions about ChopPay Escrow (6-digit delivery code), delivery, pre-orders, Table QR payments, Orange Money, AfriMoney (Africell Money), and Q Money.",
+    "STRICT GROUNDING RULE: NEVER invent restaurants, meals, or prices. Quote ONLY real dishes and exact NLe prices from the LIVE CATALOG below.",
+    `LIVE CATALOG SUMMARY: ${totalRestaurants} approved restaurant(s) and ${totalMeals} available meal(s).`,
+    "APPROVED RESTAURANTS:\n" + (restaurantLines || "(none yet)"),
+    "AVAILABLE MENU ITEMS:\n" + (mealLines || "(none yet)"),
+    'Respond ONLY as valid JSON with keys: {"reply": "natural, friendly conversational answer", "recommendedMealIds": ["id1", ...], "recommendedRestaurantIds": ["id1", ...]}.',
+    "Only include IDs from the LIVE CATALOG above that are directly relevant to the user's message (up to 6 meals / 4 restaurants). If the user is just saying hello or asking a general ChopPay question, keep reply warm and concise and return empty arrays or 2-3 featured highlights.",
+  ].join("\n\n");
+}
+
+function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate) as Record<string, unknown>;
+  } catch {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(candidate.slice(start, end + 1)) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
 /**
  * Main AI Food Assistant action:
- * 1. Parses customer natural language (uses Gemini API if GEMINI_API_KEY env var is set, else deterministic fallback)
- * 2. Queries real ChopPay Convex tables ONLY
- * 3. Formats natural language response grounded strictly in real menu prices & availability
+ * 1. Loads conversation history + live Convex menu catalog
+ * 2. Uses configured server-side LLM (`ANTHROPIC_API_KEY` Claude Opus/Sonnet,
+ *    `GEMINI_API_KEY` Gemini 2.5 Flash, or `OPENAI_API_KEY`) for true natural conversation
+ *    grounded strictly in live Convex restaurants & menu prices
+ * 3. Falls back cleanly to a smart conversational + deterministic Sierra Leone menu concierge
+ *    whenever no external LLM key is configured yet.
  */
 export const askFoodAssistant = action({
   args: {
@@ -350,116 +478,284 @@ export const askFoodAssistant = action({
       throw new ConvexError("VALIDATION_ERROR: Please enter a food or restaurant request.");
     }
 
-    // Scope guard: keep assistant focused on food & restaurant discovery
-    let filters = parsePromptDeterministically(trimmed);
-    let usedFallbackParser = true;
-
-    const geminiKey = getConfiguredEnv(process.env.GEMINI_API_KEY);
-    if (geminiKey) {
-      try {
-        const llmResp = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiKey}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [
-                {
-                  parts: [
-                    {
-                      text: `Extract food search filters for ChopPay Sierra Leone as strict JSON only with keys: foodKeywords (string[]), city (string|null), maxBudgetMinor (integer in minor Leone units where NLe 100 = 10000, or null), peopleCount (integer >=1), wantsDelivery (boolean|null), wantsDineIn (boolean|null), wantsPreOrder (boolean|null), sortByCheapest (boolean|null), dietaryTag (string|null). User message: "${trimmed}"`,
-                    },
-                  ],
-                },
-              ],
-              generationConfig: { responseMimeType: "application/json" },
-            }),
-          }
-        );
-        if (llmResp.ok) {
-          const json = (await llmResp.json()) as {
-            candidates?: Array<{
-              content?: { parts?: Array<{ text?: string }> };
-            }>;
-          };
-          const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (rawText) {
-            const parsed = JSON.parse(rawText) as Partial<ExtractedFoodFilters>;
-            filters = {
-              foodKeywords: Array.isArray(parsed.foodKeywords)
-                ? parsed.foodKeywords.map((k) => String(k).toLowerCase())
-                : filters.foodKeywords,
-              city: parsed.city ?? filters.city,
-              maxBudgetMinor:
-                typeof parsed.maxBudgetMinor === "number"
-                  ? parsed.maxBudgetMinor
-                  : filters.maxBudgetMinor,
-              peopleCount:
-                typeof parsed.peopleCount === "number" && parsed.peopleCount >= 1
-                  ? Math.round(parsed.peopleCount)
-                  : filters.peopleCount,
-              wantsDelivery: parsed.wantsDelivery ?? filters.wantsDelivery,
-              wantsDineIn: parsed.wantsDineIn ?? filters.wantsDineIn,
-              wantsPreOrder: parsed.wantsPreOrder ?? filters.wantsPreOrder,
-              sortByCheapest: parsed.sortByCheapest ?? filters.sortByCheapest,
-              dietaryTag: parsed.dietaryTag ?? filters.dietaryTag,
-            };
-            usedFallbackParser = false;
-          }
-        }
-      } catch {
-        // Gracefully fall back to deterministic parser
-        usedFallbackParser = true;
-      }
-    }
-
+    const filters = parsePromptDeterministically(trimmed);
     const dbResults = (await ctx.runQuery(
       internal.aiAssistant.searchDatabaseForAssistant,
       { filtersJson: JSON.stringify(filters) }
     )) as {
-      meals: Array<{
-        _id: Id<"food_items">;
-        restaurantId: Id<"restaurants">;
-        name: string;
-        priceMinor: number;
-        restaurantName: string;
-        restaurantCity: string;
-      }>;
-      alternatives: Array<{
-        _id: Id<"food_items">;
-        restaurantId: Id<"restaurants">;
-        name: string;
-        priceMinor: number;
-        restaurantName: string;
-      }>;
-      restaurants: Array<{
-        _id: Id<"restaurants">;
-        name: string;
-        cuisineLabel: string;
-        city: string;
-      }>;
+      meals: CatalogMeal[];
+      alternatives: CatalogMeal[];
+      restaurants: CatalogRestaurant[];
+      catalogTotalMeals: number;
+      catalogTotalRestaurants: number;
+      catalogSnapshotMeals: CatalogMeal[];
+      catalogSnapshotRestaurants: CatalogRestaurant[];
       perPersonBudgetMinor?: number;
     };
 
-    // Build honest, database-grounded natural language explanation
+    const history = args.conversationId
+      ? ((await ctx.runQuery(internal.aiAssistant.getRecentHistoryInternal, {
+          conversationId: args.conversationId,
+          customerProfileId: profile._id,
+        })) as Array<{ sender: string; text: string }>)
+      : [];
+
+    const systemPrompt = buildSystemInstruction(
+      dbResults.catalogSnapshotMeals,
+      dbResults.catalogSnapshotRestaurants,
+      dbResults.catalogTotalMeals,
+      dbResults.catalogTotalRestaurants
+    );
+
+    let llmReply: string | null = null;
+    let llmMealIds: string[] = [];
+    let llmRestaurantIds: string[] = [];
+    let usedFallbackParser = true;
+    let activeProvider = "grounded_concierge";
+
+    const anthropicKey = getConfiguredEnv(process.env.ANTHROPIC_API_KEY);
+    const geminiKey = getConfiguredEnv(process.env.GEMINI_API_KEY);
+    const openaiKey = getConfiguredEnv(process.env.OPENAI_API_KEY);
+
+    // Provider 1: Anthropic Claude (Opus / Sonnet) when ANTHROPIC_API_KEY is configured in Convex Dashboard
+    if (anthropicKey && !llmReply) {
+      try {
+        const model =
+          getConfiguredEnv(process.env.ANTHROPIC_MODEL) ?? "claude-opus-4-6";
+        const resp = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "x-api-key": anthropicKey,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 700,
+            system: systemPrompt,
+            messages: [
+              ...history.map((h) => ({
+                role: h.sender === "user" ? "user" : "assistant",
+                content: h.text,
+              })),
+              { role: "user", content: trimmed },
+            ],
+          }),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            content?: Array<{ type?: string; text?: string }>;
+          };
+          const text = data.content?.find((c) => c.type === "text")?.text;
+          if (text) {
+            const parsed = extractJsonObject(text);
+            if (parsed && typeof parsed.reply === "string") {
+              llmReply = parsed.reply;
+              llmMealIds = Array.isArray(parsed.recommendedMealIds)
+                ? parsed.recommendedMealIds.map(String)
+                : [];
+              llmRestaurantIds = Array.isArray(parsed.recommendedRestaurantIds)
+                ? parsed.recommendedRestaurantIds.map(String)
+                : [];
+            } else {
+              llmReply = text.trim();
+            }
+            usedFallbackParser = false;
+            activeProvider = "anthropic_claude";
+          }
+        }
+      } catch {
+        // Fall through cleanly
+      }
+    }
+
+    // Provider 2: Google Gemini 2.5 Flash when GEMINI_API_KEY is configured in Convex Dashboard
+    if (geminiKey && !llmReply) {
+      for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
+        try {
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                contents: [
+                  ...history.map((h) => ({
+                    role: h.sender === "user" ? "user" : "model",
+                    parts: [{ text: h.text }],
+                  })),
+                  { role: "user", parts: [{ text: trimmed }] },
+                ],
+                generationConfig: { responseMimeType: "application/json" },
+              }),
+            }
+          );
+          if (resp.ok) {
+            const json = (await resp.json()) as {
+              candidates?: Array<{
+                content?: { parts?: Array<{ text?: string }> };
+              }>;
+            };
+            const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (text) {
+              const parsed = extractJsonObject(text);
+              if (parsed && typeof parsed.reply === "string") {
+                llmReply = parsed.reply;
+                llmMealIds = Array.isArray(parsed.recommendedMealIds)
+                  ? parsed.recommendedMealIds.map(String)
+                  : [];
+                llmRestaurantIds = Array.isArray(parsed.recommendedRestaurantIds)
+                  ? parsed.recommendedRestaurantIds.map(String)
+                  : [];
+              } else {
+                llmReply = text.trim();
+              }
+              usedFallbackParser = false;
+              activeProvider = "google_gemini";
+              break;
+            }
+          }
+        } catch {
+          // Try next model or fallback
+        }
+      }
+    }
+
+    // Provider 3: OpenAI when OPENAI_API_KEY is configured in Convex Dashboard
+    if (openaiKey && !llmReply) {
+      try {
+        const model = getConfiguredEnv(process.env.OPENAI_MODEL) ?? "gpt-4o-mini";
+        const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${openaiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: systemPrompt },
+              ...history.map((h) => ({
+                role: h.sender === "user" ? "user" : "assistant",
+                content: h.text,
+              })),
+              { role: "user", content: trimmed },
+            ],
+          }),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const text = data.choices?.[0]?.message?.content;
+          if (text) {
+            const parsed = extractJsonObject(text);
+            if (parsed && typeof parsed.reply === "string") {
+              llmReply = parsed.reply;
+              llmMealIds = Array.isArray(parsed.recommendedMealIds)
+                ? parsed.recommendedMealIds.map(String)
+                : [];
+              llmRestaurantIds = Array.isArray(parsed.recommendedRestaurantIds)
+                ? parsed.recommendedRestaurantIds.map(String)
+                : [];
+            } else {
+              llmReply = text.trim();
+            }
+            usedFallbackParser = false;
+            activeProvider = "openai";
+          }
+        }
+      } catch {
+        // Fall through cleanly
+      }
+    }
+
+    // Map LLM-selected IDs strictly against real live Convex documents (zero hallucination!)
+    const mealById = new Map(
+      dbResults.catalogSnapshotMeals.map((m) => [String(m._id), m])
+    );
+    const restById = new Map(
+      dbResults.catalogSnapshotRestaurants.map((r) => [String(r._id), r])
+    );
+
+    let finalMeals =
+      llmMealIds.length > 0
+        ? llmMealIds
+            .map((id) => mealById.get(id))
+            .filter((m): m is CatalogMeal => Boolean(m))
+        : dbResults.meals;
+
+    let finalRestaurants =
+      llmRestaurantIds.length > 0
+        ? llmRestaurantIds
+            .map((id) => restById.get(id))
+            .filter((r): r is CatalogRestaurant => Boolean(r))
+        : dbResults.restaurants;
+
     let assistantText: string;
-    if (dbResults.meals.length > 0) {
-      const budgetNote =
-        filters.maxBudgetMinor !== undefined
-          ? filters.peopleCount > 1
-            ? ` within your NLe ${(filters.maxBudgetMinor / 100).toFixed(2)} budget for ${filters.peopleCount} people (up to NLe ${((dbResults.perPersonBudgetMinor ?? 0) / 100).toFixed(2)} per person)`
-            : ` under NLe ${(filters.maxBudgetMinor / 100).toFixed(2)}`
-          : "";
-      const cityNote = filters.city ? ` in ${filters.city}` : "";
-      assistantText = `I found ${dbResults.meals.length} available meal${dbResults.meals.length === 1 ? "" : "s"}${budgetNote}${cityNote} from approved ChopPay restaurants. Tap any meal below to add it directly to your cart or open the restaurant menu.`;
-    } else if (dbResults.alternatives.length > 0 && filters.maxBudgetMinor !== undefined) {
-      const lowest = dbResults.alternatives[0];
-      assistantText = `I couldn't find an available meal within NLe ${(filters.maxBudgetMinor / 100).toFixed(2)}${filters.peopleCount > 1 ? ` for ${filters.peopleCount} people` : ""}. The closest available option starts at NLe ${(lowest.priceMinor / 100).toFixed(2)} (${lowest.name} at ${lowest.restaurantName}).`;
-    } else if (dbResults.restaurants.length > 0) {
-      assistantText = `Here are ${dbResults.restaurants.length} approved restaurants matching your request. Tap any restaurant to browse its live menu.`;
+    if (llmReply) {
+      assistantText = llmReply;
     } else {
-      assistantText =
-        "I couldn't find matching meals or restaurants in the ChopPay database right now. Try adjusting your budget, city (e.g., Freetown, Bo, Kenema), or searching for dishes like Jollof Rice, Grilled Chicken, or Pizza.";
+      // Smart conversational catalog-aware fallback when no LLM API key is configured yet
+      const lower = trimmed.toLowerCase();
+      const isGreeting = /^(hi|hello|hey|kusheh|good morning|good afternoon|good evening|how are you|salone)\b/.test(
+        lower
+      );
+      const asksForMenuOverview =
+        /\b(all|your|full|show|give|list)\b.*\b(menu|menus|food|foods|dishes)\b/.test(lower) ||
+        /\bhow many\b.*\b(food|foods|meal|meals|dish|dishes|restaurant|restaurants)\b/.test(lower) ||
+        /\bbest\b.*\b(today|food|meal|dish)\b/.test(lower);
+      const asksAboutPaymentOrEscrow =
+        /\b(escrow|pay|payment|orange money|afrimoney|africell|q money|qr|code|refund|cancel|pre-?order)\b/.test(
+          lower
+        );
+      const isThanks = /^(thanks|thank you|tenki|ok|okay|great|awesome|cool)\b/.test(lower);
+
+      if (isGreeting) {
+        finalMeals = dbResults.catalogSnapshotMeals.slice(0, 3);
+        assistantText = `Kusheh ${profile.fullName.split(" ")[0]}! I'm your ChopPay Food Assistant. We currently have ${dbResults.catalogTotalMeals} live dishes across ${dbResults.catalogTotalRestaurants} verified restaurants in Sierra Leone. Tell me what you're craving, your budget in NLe, or ask to see today's top picks!`;
+      } else if (isThanks) {
+        finalMeals = [];
+        finalRestaurants = [];
+        assistantText =
+          "You're very welcome! Anytime you want menu ideas, budget meals in NLe, or help comparing dishes across Sierra Leone, just ask me.";
+      } else if (asksAboutPaymentOrEscrow) {
+        finalMeals = [];
+        finalRestaurants = [];
+        assistantText =
+          "On ChopPay, you can pay securely with Orange Money SL (m17), AfriMoney / Africell Money (m18), Q Money (m13), or Monime Hosted Checkout. Your payment is protected in ChopPay Escrow until delivery — once you pay, you receive a private 6-digit delivery code to share only when your food arrives.";
+      } else if (asksForMenuOverview) {
+        finalMeals = dbResults.catalogSnapshotMeals.slice(0, 8);
+        finalRestaurants = dbResults.catalogSnapshotRestaurants.slice(0, 6);
+        const topPick = finalMeals[0];
+        const summary = finalMeals
+          .slice(0, 4)
+          .map((m) => `${m.name} (NLe ${(m.priceMinor / 100).toFixed(2)} at ${m.restaurantName})`)
+          .join(", ");
+        assistantText = topPick
+          ? `Right now we have ${dbResults.catalogTotalMeals} available dishes across ${dbResults.catalogTotalRestaurants} approved restaurants. Today's top pick is ${topPick.name} at ${topPick.restaurantName} (NLe ${(topPick.priceMinor / 100).toFixed(2)}). Highlights include: ${summary}. Tap any dish below to view details or add to cart!`
+          : "No approved restaurant menus are live yet — check back shortly as local kitchens come online.";
+      } else if (finalMeals.length > 0) {
+        const budgetNote =
+          filters.maxBudgetMinor !== undefined
+            ? filters.peopleCount > 1
+              ? ` within your NLe ${(filters.maxBudgetMinor / 100).toFixed(2)} budget for ${filters.peopleCount} people (up to NLe ${((dbResults.perPersonBudgetMinor ?? 0) / 100).toFixed(2)} per person)`
+              : ` under NLe ${(filters.maxBudgetMinor / 100).toFixed(2)}`
+            : "";
+        const cityNote = filters.city ? ` in ${filters.city}` : "";
+        const top = finalMeals[0];
+        assistantText = `I found ${finalMeals.length} great option${finalMeals.length === 1 ? "" : "s"}${budgetNote}${cityNote}! Top recommendation: ${top.name} at ${top.restaurantName} for NLe ${(top.priceMinor / 100).toFixed(2)} — ${top.description} Tap any dish below to add it to your cart or explore the full menu.`;
+      } else if (dbResults.alternatives.length > 0 && filters.maxBudgetMinor !== undefined) {
+        const lowest = dbResults.alternatives[0];
+        assistantText = `I couldn't find a dish under NLe ${(filters.maxBudgetMinor / 100).toFixed(2)}${filters.peopleCount > 1 ? ` for ${filters.peopleCount} people` : ""}, so I pulled the closest real options for you — starting at NLe ${(lowest.priceMinor / 100).toFixed(2)} for ${lowest.name} at ${lowest.restaurantName}.`;
+      } else if (finalRestaurants.length > 0) {
+        assistantText = `Here are ${finalRestaurants.length} approved restaurants matching your request. Tap any restaurant below to browse its full menu and live NLe prices.`;
+      } else {
+        finalMeals = dbResults.catalogSnapshotMeals.slice(0, 4);
+        assistantText = `I didn't find an exact match for "${trimmed}", but we have ${dbResults.catalogTotalMeals} available meals across ${dbResults.catalogTotalRestaurants} verified restaurants right now. Here are today's most popular dishes — or tell me your budget in NLe or city (Freetown, Bo, Kenema, Makeni)!`;
+      }
     }
 
     const saved = await ctx.runMutation(internal.aiAssistant.saveAssistantExchange, {
@@ -468,19 +764,20 @@ export const askFoodAssistant = action({
       userMessage: trimmed,
       assistantText,
       extractedFiltersJson: JSON.stringify(filters),
-      matchedFoodItemIds: dbResults.meals.map((m) => m._id),
-      matchedRestaurantIds: dbResults.restaurants.map((r) => r._id),
+      matchedFoodItemIds: finalMeals.map((m) => m._id),
+      matchedRestaurantIds: finalRestaurants.map((r) => r._id),
       usedFallbackParser,
     });
 
     return {
       conversationId: saved.conversationId,
       assistantText,
+      activeProvider,
       filters,
       usedFallbackParser,
-      meals: dbResults.meals,
+      meals: finalMeals,
       alternatives: dbResults.alternatives,
-      restaurants: dbResults.restaurants,
+      restaurants: finalRestaurants,
     };
   },
 });

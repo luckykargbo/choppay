@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireProfile } from "./lib/auth";
 import { getConfiguredEnv } from "./lib/env";
@@ -569,15 +569,30 @@ export const askFoodAssistant = action({
       }
     }
 
-    // Provider 2: Google Gemini 2.5 Flash when GEMINI_API_KEY is configured in Convex Dashboard
+    // Provider 2: Google Gemini (modern Flash / Flash-Lite / Hydrogen chain) when GEMINI_API_KEY is configured
     if (geminiKey && !llmReply) {
-      for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
+      const configuredGeminiModel = getConfiguredEnv(process.env.GEMINI_MODEL);
+      const geminiModels = Array.from(
+        new Set([
+          ...(configuredGeminiModel ? [configuredGeminiModel] : []),
+          "gemini-flash-lite-latest",
+          "gemini-flash-latest",
+          "gemini-3.8-flash",
+          "gemini-4-hydrogen",
+          "gemini-3.5-flash-lite",
+        ])
+      );
+      for (const model of geminiModels) {
         try {
           const resp = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
             {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": geminiKey,
+              },
+              signal: AbortSignal.timeout(15_000),
               body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 contents: [
@@ -612,12 +627,12 @@ export const askFoodAssistant = action({
                 llmReply = text.trim();
               }
               usedFallbackParser = false;
-              activeProvider = "google_gemini";
+              activeProvider = `google_gemini:${model}`;
               break;
             }
           }
         } catch {
-          // Try next model or fallback
+          // Try next Gemini model or fallback
         }
       }
     }
@@ -813,5 +828,75 @@ export const clearConversations = mutation({
       for (const m of msgs) await ctx.db.delete(m._id);
       await ctx.db.delete(c._id);
     }
+  },
+});
+
+
+/**
+ * CLI-only live Gemini API verifier running directly inside Convex Cloud.
+ * Verifies `process.env.GEMINI_API_KEY` without ever returning or logging the key.
+ */
+export const verifyLiveGeminiConnection = internalAction({
+  args: {},
+  handler: async (): Promise<{
+    verified: boolean;
+    model?: string;
+    sampleReply?: string;
+    error?: string;
+  }> => {
+    const geminiKey = getConfiguredEnv(process.env.GEMINI_API_KEY);
+    if (!geminiKey) {
+      return { verified: false, error: "GEMINI_API_KEY not configured on Convex." };
+    }
+    const models = [
+      "gemini-flash-lite-latest",
+      "gemini-flash-latest",
+      "gemini-3.8-flash",
+      "gemini-4-hydrogen",
+    ];
+    let lastErr = "No Gemini model responded.";
+    for (const model of models) {
+      try {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": geminiKey,
+            },
+            signal: AbortSignal.timeout(15_000),
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: "user",
+                  parts: [
+                    {
+                      text: "Reply in JSON {\"reply\":\"...\"}: Greet a ChopPay Sierra Leone customer in Freetown in 8 words.",
+                    },
+                  ],
+                },
+              ],
+              generationConfig: { responseMimeType: "application/json" },
+            }),
+          }
+        );
+        if (resp.ok) {
+          const json = (await resp.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+          return {
+            verified: true,
+            model,
+            sampleReply: text.slice(0, 160),
+          };
+        }
+        lastErr = `${model}: HTTP ${resp.status}`;
+      } catch (e) {
+        lastErr = `${model}: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    return { verified: false, error: lastErr };
   },
 });

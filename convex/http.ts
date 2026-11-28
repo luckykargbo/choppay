@@ -5,6 +5,12 @@ import { getConfiguredEnv } from "./lib/env";
 import { renderChopPayAdminPortalHtml } from "./adminWebPortal";
 import {
   constantTimeEqual,
+  generateSixDigitOtp,
+  isValidEmailAddress,
+  maskEmailAddress,
+  MAX_OTP_RESENDS,
+  OTP_RESEND_COOLDOWN_MS,
+  OTP_TTL_MS,
   pbkdf2HashHex,
   randomHex,
   sha256Hex,
@@ -96,7 +102,7 @@ http.route({
       const username = (body.username ?? "").trim().toLowerCase();
       const password = body.password ?? "";
       if (!username || !password) {
-        return jsonResponse({ error: "Username and password are required." }, 400);
+        return jsonResponse({ error: "Admin email/username and password are required." }, 400);
       }
 
       const account = (await ctx.runQuery(
@@ -105,6 +111,7 @@ http.route({
       )) as {
         _id: Id<"admin_web_accounts">;
         username: string;
+        email?: string;
         displayName: string;
         passwordSalt: string;
         passwordHash: string;
@@ -114,7 +121,7 @@ http.route({
       } | null;
 
       if (!account || !account.isActive) {
-        return jsonResponse({ error: "Invalid username or password." }, 401);
+        return jsonResponse({ error: "Invalid email/username or password." }, 401);
       }
 
       if (account.lockedUntil && account.lockedUntil > Date.now()) {
@@ -130,14 +137,156 @@ http.route({
         await ctx.runMutation(internal.adminWebAuth.recordFailedLoginInternal, {
           accountId: account._id,
         });
-        return jsonResponse({ error: "Invalid username or password." }, 401);
+        return jsonResponse({ error: "Invalid email/username or password." }, 401);
+      }
+
+      const destinationEmail = (
+        account.email ??
+        (isValidEmailAddress(account.username) ? account.username : "")
+      )
+        .trim()
+        .toLowerCase();
+
+      if (!isValidEmailAddress(destinationEmail)) {
+        return jsonResponse(
+          {
+            error:
+              "This admin account does not have a valid email address configured for OTP delivery.",
+          },
+          400
+        );
+      }
+
+      // Generate CSPRNG 6-digit OTP + single-use opaque challenge token (NEVER stored plaintext)
+      const otpCode = generateSixDigitOtp();
+      const challengeToken = randomHex(24);
+      const challengeTokenHash = await sha256Hex(challengeToken);
+      const otpSalt = randomHex(16);
+      const otpCodeHash = await sha256Hex(`${otpSalt}:${otpCode}`);
+
+      const delivery = (await ctx.runAction(
+        internal.emailSender.sendAdminLoginOtpEmail,
+        {
+          toEmail: destinationEmail,
+          displayName: account.displayName,
+          otpCode,
+          expiresMinutes: Math.round(OTP_TTL_MS / 60000),
+        }
+      )) as { delivered: boolean; error?: string };
+
+      if (!delivery.delivered) {
+        return jsonResponse(
+          {
+            error:
+              "Password verified, but we could not send the OTP email right now. Please try again in a moment.",
+          },
+          503
+        );
+      }
+
+      await ctx.runMutation(internal.adminWebAuth.createOtpChallengeInternal, {
+        accountId: account._id,
+        challengeTokenHash,
+        destinationEmail,
+        otpSalt,
+        otpCodeHash,
+      });
+
+      // STRICT 2FA: NEVER issue session cookie until OTP is verified in /admin/api/login/verify-otp
+      return jsonResponse({
+        ok: true,
+        requiresOtp: true,
+        challengeToken,
+        maskedEmail: maskEmailAddress(destinationEmail),
+        expiresInSeconds: Math.round(OTP_TTL_MS / 1000),
+        resendCooldownSeconds: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
+      });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Login failed." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
+  path: "/admin/api/login/verify-otp",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    try {
+      const body = (await request.json()) as {
+        challengeToken?: string;
+        otpCode?: string;
+      };
+      const challengeToken = (body.challengeToken ?? "").trim();
+      const cleanOtp = (body.otpCode ?? "").replace(/\D/g, "");
+
+      if (!challengeToken || cleanOtp.length !== 6) {
+        return jsonResponse(
+          { error: "Enter the 6-digit verification code sent to your admin email." },
+          400
+        );
+      }
+
+      const challengeTokenHash = await sha256Hex(challengeToken);
+      const challenge = (await ctx.runQuery(
+        internal.adminWebAuth.getOtpChallengeByHashInternal,
+        { challengeTokenHash }
+      )) as {
+        _id: Id<"admin_web_otp_challenges">;
+        accountId: Id<"admin_web_accounts">;
+        username: string;
+        displayName: string;
+        destinationEmail: string;
+        otpSalt: string;
+        otpCodeHash: string;
+        failedAttempts: number;
+        expiresAt: number;
+        consumedAt?: number;
+        accountLockedUntil?: number;
+      } | null;
+
+      if (!challenge || challenge.consumedAt !== undefined) {
+        return jsonResponse(
+          { error: "Verification session expired or already used. Please sign in again." },
+          401
+        );
+      }
+
+      if (challenge.expiresAt <= Date.now()) {
+        return jsonResponse(
+          { error: "Verification code expired. Please sign in again to get a new code." },
+          401
+        );
+      }
+
+      if (challenge.accountLockedUntil && challenge.accountLockedUntil > Date.now()) {
+        return jsonResponse({ error: "Account is temporarily locked." }, 429);
+      }
+
+      const candidateOtpHash = await sha256Hex(`${challenge.otpSalt}:${cleanOtp}`);
+      if (!constantTimeEqual(candidateOtpHash, challenge.otpCodeHash)) {
+        const failInfo = (await ctx.runMutation(
+          internal.adminWebAuth.recordFailedOtpAttemptInternal,
+          { challengeId: challenge._id }
+        )) as { remainingAttempts: number; burned: boolean };
+        return jsonResponse(
+          {
+            error: failInfo.burned
+              ? "Too many incorrect codes. Please sign in again to request a new OTP."
+              : `Invalid verification code. ${failInfo.remainingAttempts} attempt(s) remaining.`,
+            burned: failInfo.burned,
+          },
+          401
+        );
       }
 
       const rawToken = randomHex(32);
       const tokenHash = await sha256Hex(rawToken);
       const session = await ctx.runMutation(
-        internal.adminWebAuth.createWebSessionInternal,
-        { accountId: account._id, tokenHash }
+        internal.adminWebAuth.consumeOtpAndCreateSessionInternal,
+        { challengeId: challenge._id, tokenHash }
       );
 
       const cookie = `${ADMIN_COOKIE_NAME}=${rawToken}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=28800`;
@@ -148,7 +297,97 @@ http.route({
       );
     } catch (err) {
       return jsonResponse(
-        { error: err instanceof Error ? err.message : "Login failed." },
+        { error: err instanceof Error ? err.message : "OTP verification failed." },
+        401
+      );
+    }
+  }),
+});
+
+http.route({
+  path: "/admin/api/login/resend-otp",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    try {
+      const body = (await request.json()) as { challengeToken?: string };
+      const challengeToken = (body.challengeToken ?? "").trim();
+      if (!challengeToken) {
+        return jsonResponse({ error: "Missing verification session. Please sign in again." }, 400);
+      }
+
+      const challengeTokenHash = await sha256Hex(challengeToken);
+      const challenge = (await ctx.runQuery(
+        internal.adminWebAuth.getOtpChallengeByHashInternal,
+        { challengeTokenHash }
+      )) as {
+        _id: Id<"admin_web_otp_challenges">;
+        displayName: string;
+        destinationEmail: string;
+        resendCount: number;
+        lastSentAt: number;
+        expiresAt: number;
+        consumedAt?: number;
+      } | null;
+
+      const now = Date.now();
+      if (!challenge || challenge.consumedAt !== undefined || challenge.expiresAt <= now) {
+        return jsonResponse(
+          { error: "Verification session expired. Please sign in again." },
+          401
+        );
+      }
+
+      if (challenge.resendCount >= MAX_OTP_RESENDS) {
+        return jsonResponse(
+          { error: "Maximum resend limit reached. Please restart sign-in." },
+          429
+        );
+      }
+
+      if (now - challenge.lastSentAt < OTP_RESEND_COOLDOWN_MS) {
+        const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - challenge.lastSentAt)) / 1000);
+        return jsonResponse(
+          { error: `Please wait ${waitSec}s before requesting another code.` },
+          429
+        );
+      }
+
+      const otpCode = generateSixDigitOtp();
+      const otpSalt = randomHex(16);
+      const otpCodeHash = await sha256Hex(`${otpSalt}:${otpCode}`);
+
+      const delivery = (await ctx.runAction(
+        internal.emailSender.sendAdminLoginOtpEmail,
+        {
+          toEmail: challenge.destinationEmail,
+          displayName: challenge.displayName,
+          otpCode,
+          expiresMinutes: Math.round(OTP_TTL_MS / 60000),
+        }
+      )) as { delivered: boolean; error?: string };
+
+      if (!delivery.delivered) {
+        return jsonResponse(
+          { error: "Could not resend OTP email right now. Please try again." },
+          503
+        );
+      }
+
+      await ctx.runMutation(internal.adminWebAuth.rotateOtpChallengeInternal, {
+        challengeId: challenge._id,
+        otpSalt,
+        otpCodeHash,
+      });
+
+      return jsonResponse({
+        ok: true,
+        maskedEmail: maskEmailAddress(challenge.destinationEmail),
+        expiresInSeconds: Math.round(OTP_TTL_MS / 1000),
+        resendCooldownSeconds: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
+      });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Could not resend OTP." },
         400
       );
     }
@@ -425,9 +664,9 @@ http.route({
       const displayName = (body.displayName ?? "").trim();
       const password = body.password ?? "";
       const role = body.role ?? "support_admin";
-      if (cleanUser.length < 3 || displayName.length < 2 || password.length < 8) {
+      if (!isValidEmailAddress(cleanUser) || displayName.length < 2 || password.length < 8) {
         return jsonResponse(
-          { error: "Enter username/email (3+ chars), name, and password (8+ chars)." },
+          { error: "Enter a valid staff email address (for login OTP), full name, and password (8+ chars)." },
           400
         );
       }
@@ -511,6 +750,12 @@ http.route({
       if (!body.currentPassword || !body.newPassword || body.newPassword.length < 8) {
         return jsonResponse(
           { error: "Current password and a new password (min 8 chars) are required." },
+          400
+        );
+      }
+      if (body.newUsername && !isValidEmailAddress(body.newUsername)) {
+        return jsonResponse(
+          { error: "Admin login email must be a valid email address so login OTP codes can be delivered." },
           400
         );
       }

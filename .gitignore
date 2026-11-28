@@ -23,6 +23,7 @@ node_modules/
 Thumbs.db
 
 # Android / iOS signing & secrets
+android/.kotlin/
 android/key.properties
 *.jks
 *.keystore

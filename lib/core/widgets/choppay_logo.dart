@@ -26,20 +26,27 @@ class ChopPayLogo extends StatelessWidget {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: size + 8,
-              height: size + 8,
-              decoration: BoxDecoration(
-                color: ChopPayColors.subtleSuccessGreen,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: ChopPayColors.primaryGreen.withValues(alpha: 0.25),
+            ClipRRect(
+              borderRadius: BorderRadius.circular((size + 8) * 0.26),
+              child: Container(
+                width: size + 8,
+                height: size + 8,
+                decoration: BoxDecoration(
+                  color: ChopPayColors.primaryGreen,
+                  border: Border.all(
+                    color: ChopPayColors.primaryGreen.withValues(alpha: 0.25),
+                  ),
                 ),
-              ),
-              child: Icon(
-                Icons.restaurant_menu_rounded,
-                color: ChopPayColors.primaryGreen,
-                size: size * 0.65,
+                child: Image.asset(
+                  'assets/icon/choppay_app_icon.png',
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.high,
+                  errorBuilder: (_, __, ___) => Icon(
+                    Icons.restaurant_menu_rounded,
+                    color: Colors.white,
+                    size: size * 0.62,
+                  ),
+                ),
               ),
             ),
             const SizedBox(width: 10),

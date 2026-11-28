@@ -857,7 +857,8 @@ export default defineSchema({
       v.literal("escrow_released"),
       v.literal("escrow_dispute"),
       v.literal("staff_invitation"),
-      v.literal("account_alert")
+      v.literal("account_alert"),
+      v.literal("admin_login_otp")
     ),
     subject: v.string(),
     htmlBody: v.string(),
@@ -974,7 +975,8 @@ export default defineSchema({
 
   // 42. Dedicated Web Admin Credential Accounts (PBKDF2-SHA256 salted hashes; web-only)
   admin_web_accounts: defineTable({
-    username: v.string(), // normalized lowercase
+    username: v.string(), // normalized lowercase (email address for OTP delivery)
+    email: v.optional(v.string()), // optional explicit OTP email (defaults to username)
     displayName: v.string(),
     role: v.optional(
       v.union(
@@ -1004,5 +1006,23 @@ export default defineSchema({
     revokedAt: v.optional(v.number()),
   })
     .index("by_token_hash", ["tokenHash"])
+    .index("by_account", ["accountId"]),
+
+  // 44. Dedicated Web Admin 2FA Login OTP Challenges (Salted SHA-256 hashes; single-use)
+  admin_web_otp_challenges: defineTable({
+    challengeTokenHash: v.string(),
+    accountId: v.id("admin_web_accounts"),
+    username: v.string(),
+    destinationEmail: v.string(),
+    otpSalt: v.string(),
+    otpCodeHash: v.string(),
+    failedAttempts: v.number(),
+    resendCount: v.number(),
+    lastSentAt: v.number(),
+    expiresAt: v.number(),
+    consumedAt: v.optional(v.number()),
+    createdAt: v.number(),
+  })
+    .index("by_challenge_hash", ["challengeTokenHash"])
     .index("by_account", ["accountId"]),
 });

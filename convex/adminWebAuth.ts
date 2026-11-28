@@ -10,6 +10,36 @@ const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 const PBKDF2_ITERATIONS = 100_000;
+export const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const OTP_RESEND_COOLDOWN_MS = 30 * 1000; // 30 seconds
+export const MAX_OTP_ATTEMPTS = 5;
+export const MAX_OTP_RESENDS = 3;
+
+export function isValidEmailAddress(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+export function maskEmailAddress(email: string): string {
+  const clean = email.trim().toLowerCase();
+  const at = clean.indexOf("@");
+  if (at <= 1) return "***@***";
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}${"*".repeat(Math.max(3, local.length - visible.length))}@${domain}`;
+}
+
+export function generateSixDigitOtp(): string {
+  // Rejection sampling prevents modulo bias across 000000-999999
+  const maxUnbiased = Math.floor(0x100000000 / 1_000_000) * 1_000_000;
+  const buf = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < maxUnbiased) {
+      return String(buf[0] % 1_000_000).padStart(6, "0");
+    }
+  }
+}
 
 export function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -90,6 +120,7 @@ export const upsertAdminAccountRecord = internalMutation({
 
     if (existing) {
       await ctx.db.patch(existing._id, {
+        email: isValidEmailAddress(cleanUser) ? cleanUser : existing.email,
         displayName: args.displayName.trim(),
         role,
         passwordSalt: args.passwordSalt,
@@ -104,6 +135,7 @@ export const upsertAdminAccountRecord = internalMutation({
 
     const accountId = await ctx.db.insert("admin_web_accounts", {
       username: cleanUser,
+      email: isValidEmailAddress(cleanUser) ? cleanUser : undefined,
       displayName: args.displayName.trim(),
       role,
       passwordSalt: args.passwordSalt,
@@ -234,6 +266,194 @@ export const createWebSessionInternal = internalMutation({
   },
 });
 
+export const createOtpChallengeInternal = internalMutation({
+  args: {
+    accountId: v.id("admin_web_accounts"),
+    challengeTokenHash: v.string(),
+    destinationEmail: v.string(),
+    otpSalt: v.string(),
+    otpCodeHash: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const acc = await ctx.db.get(args.accountId);
+    if (!acc || !acc.isActive) {
+      throw new ConvexError("FORBIDDEN: Admin account inactive.");
+    }
+    const now = Date.now();
+    // Invalidate any prior active OTP challenges for this admin account
+    const existing = await ctx.db
+      .query("admin_web_otp_challenges")
+      .withIndex("by_account", (q) => q.eq("accountId", acc._id))
+      .collect();
+    for (const row of existing) {
+      if (!row.consumedAt) {
+        await ctx.db.patch(row._id, { consumedAt: now });
+      }
+    }
+    // Password succeeded, so clear password failure counter
+    await ctx.db.patch(acc._id, {
+      failedAttempts: 0,
+      lockedUntil: undefined,
+      updatedAt: now,
+    });
+    const expiresAt = now + OTP_TTL_MS;
+    await ctx.db.insert("admin_web_otp_challenges", {
+      challengeTokenHash: args.challengeTokenHash,
+      accountId: acc._id,
+      username: acc.username,
+      destinationEmail: args.destinationEmail.trim().toLowerCase(),
+      otpSalt: args.otpSalt,
+      otpCodeHash: args.otpCodeHash,
+      failedAttempts: 0,
+      resendCount: 0,
+      lastSentAt: now,
+      expiresAt,
+      createdAt: now,
+    });
+    return { expiresAt };
+  },
+});
+
+export const getOtpChallengeByHashInternal = internalQuery({
+  args: { challengeTokenHash: v.string() },
+  handler: async (ctx, args) => {
+    const challenge = await ctx.db
+      .query("admin_web_otp_challenges")
+      .withIndex("by_challenge_hash", (q) =>
+        q.eq("challengeTokenHash", args.challengeTokenHash)
+      )
+      .unique();
+    if (!challenge) return null;
+    const acc = await ctx.db.get(challenge.accountId);
+    if (!acc || !acc.isActive) return null;
+    return {
+      _id: challenge._id,
+      accountId: challenge.accountId,
+      username: acc.username,
+      displayName: acc.displayName,
+      role: acc.role ?? "super_admin",
+      destinationEmail: challenge.destinationEmail,
+      otpSalt: challenge.otpSalt,
+      otpCodeHash: challenge.otpCodeHash,
+      failedAttempts: challenge.failedAttempts,
+      resendCount: challenge.resendCount,
+      lastSentAt: challenge.lastSentAt,
+      expiresAt: challenge.expiresAt,
+      consumedAt: challenge.consumedAt,
+      accountLockedUntil: acc.lockedUntil,
+    };
+  },
+});
+
+export const recordFailedOtpAttemptInternal = internalMutation({
+  args: { challengeId: v.id("admin_web_otp_challenges") },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.challengeId);
+    if (!row || row.consumedAt) {
+      return { remainingAttempts: 0, burned: true };
+    }
+    const nextAttempts = row.failedAttempts + 1;
+    const burned = nextAttempts >= MAX_OTP_ATTEMPTS;
+    await ctx.db.patch(row._id, {
+      failedAttempts: nextAttempts,
+      consumedAt: burned ? Date.now() : undefined,
+    });
+    return {
+      remainingAttempts: Math.max(0, MAX_OTP_ATTEMPTS - nextAttempts),
+      burned,
+    };
+  },
+});
+
+export const rotateOtpChallengeInternal = internalMutation({
+  args: {
+    challengeId: v.id("admin_web_otp_challenges"),
+    otpSalt: v.string(),
+    otpCodeHash: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.challengeId);
+    const now = Date.now();
+    if (!row || row.consumedAt || row.expiresAt <= now) {
+      throw new ConvexError("EXPIRED: OTP session expired. Please sign in again.");
+    }
+    if (row.resendCount >= MAX_OTP_RESENDS) {
+      throw new ConvexError(
+        "RATE_LIMITED: Maximum resend limit reached. Please restart sign-in."
+      );
+    }
+    if (now - row.lastSentAt < OTP_RESEND_COOLDOWN_MS) {
+      const waitSec = Math.ceil(
+        (OTP_RESEND_COOLDOWN_MS - (now - row.lastSentAt)) / 1000
+      );
+      throw new ConvexError(
+        `RATE_LIMITED: Please wait ${waitSec}s before requesting a new code.`
+      );
+    }
+    const expiresAt = now + OTP_TTL_MS;
+    await ctx.db.patch(row._id, {
+      otpSalt: args.otpSalt,
+      otpCodeHash: args.otpCodeHash,
+      failedAttempts: 0,
+      resendCount: row.resendCount + 1,
+      lastSentAt: now,
+      expiresAt,
+    });
+    return { expiresAt };
+  },
+});
+
+/**
+ * Atomically consumes a verified single-use OTP challenge and issues an
+ * 8-hour HttpOnly session (immune to concurrent OTP replay races).
+ */
+export const consumeOtpAndCreateSessionInternal = internalMutation({
+  args: {
+    challengeId: v.id("admin_web_otp_challenges"),
+    tokenHash: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const challenge = await ctx.db.get(args.challengeId);
+    if (
+      !challenge ||
+      challenge.consumedAt !== undefined ||
+      challenge.expiresAt <= now ||
+      challenge.failedAttempts >= MAX_OTP_ATTEMPTS
+    ) {
+      throw new ConvexError("INVALID_OTP: Verification code expired or already used.");
+    }
+    const acc = await ctx.db.get(challenge.accountId);
+    if (!acc || !acc.isActive) {
+      throw new ConvexError("FORBIDDEN: Admin account inactive.");
+    }
+
+    await ctx.db.patch(challenge._id, { consumedAt: now });
+    await ctx.db.patch(acc._id, {
+      failedAttempts: 0,
+      lockedUntil: undefined,
+      updatedAt: now,
+    });
+
+    const expiresAt = now + SESSION_TTL_MS;
+    await ctx.db.insert("admin_web_sessions", {
+      tokenHash: args.tokenHash,
+      accountId: acc._id,
+      username: acc.username,
+      displayName: acc.displayName,
+      createdAt: now,
+      expiresAt,
+    });
+
+    return {
+      username: acc.username,
+      displayName: acc.displayName,
+      role: acc.role ?? "super_admin",
+      expiresAt,
+    };
+  },
+});
+
 export const validateWebSessionInternal = internalQuery({
   args: { tokenHash: v.string() },
   handler: async (ctx, args) => {
@@ -342,6 +562,7 @@ export const updateAdminPasswordInternal = internalMutation({
     }
     await ctx.db.patch(acc._id, {
       username: nextUsername,
+      email: isValidEmailAddress(nextUsername) ? nextUsername : acc.email,
       displayName: args.newDisplayName?.trim() || acc.displayName,
       passwordSalt: args.newSalt,
       passwordHash: args.newHash,

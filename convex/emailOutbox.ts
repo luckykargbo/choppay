@@ -19,7 +19,8 @@ export const EMAIL_TEMPLATE_UNION = v.union(
   v.literal("escrow_released"),
   v.literal("escrow_dispute"),
   v.literal("staff_invitation"),
-  v.literal("account_alert")
+  v.literal("account_alert"),
+  v.literal("admin_login_otp")
 );
 
 /**
@@ -70,6 +71,45 @@ export const enqueueEmail = internalMutation({
     });
 
     return { queued: true, deduplicated: false, emailId };
+  },
+});
+
+/**
+ * Records a redacted audit entry in `email_outbox` for direct security emails
+ * (such as Admin Login 2FA OTPs) WITHOUT ever persisting secret OTP digits in DB.
+ */
+export const recordRedactedEmailLog = internalMutation({
+  args: {
+    dedupeKey: v.string(),
+    toEmail: v.string(),
+    templateType: EMAIL_TEMPLATE_UNION,
+    subject: v.string(),
+    status: v.union(
+      v.literal("sent"),
+      v.literal("failed"),
+      v.literal("skipped_unconfigured")
+    ),
+    providerMessageId: v.optional(v.string()),
+    lastError: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    await ctx.db.insert("email_outbox", {
+      dedupeKey: args.dedupeKey,
+      toEmail: args.toEmail.trim().toLowerCase(),
+      templateType: args.templateType,
+      subject: args.subject,
+      htmlBody: "[REDACTED SECURITY OTP]",
+      textBody: "[REDACTED SECURITY OTP]",
+      status: args.status,
+      attempts: 1,
+      maxAttempts: 1,
+      providerMessageId: args.providerMessageId,
+      lastError: args.lastError,
+      sentAt: args.status === "sent" ? now : undefined,
+      createdAt: now,
+      updatedAt: now,
+    });
   },
 });
 

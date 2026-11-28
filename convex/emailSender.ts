@@ -10,8 +10,14 @@ import { getConfiguredEnv } from "./lib/env";
  * Wraps transactional email content in a consistent, email-client-safe
  * ChopPay Sierra Leone branded layout (green header, logo badge, tagline & footer).
  */
-function wrapBrandedChopPayEmail(subject: string, innerHtml: string): string {
+function wrapBrandedChopPayEmail(
+  subject: string,
+  innerHtml: string,
+  footerNoticeHtml?: string
+): string {
   const safeSubject = subject.replace(/[<>&"]/g, "");
+  const defaultFooterNotice =
+    '<strong style="color:#086B32;">ChopPay Escrow Protection:</strong> Never share your 6-digit delivery confirmation code until your order is physically in your hands. Payments are processed securely via Monime Sierra Leone (Orange Money, AfriMoney &amp; Q Money).';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -45,14 +51,14 @@ function wrapBrandedChopPayEmail(subject: string, innerHtml: string): string {
           <tr>
             <td style="padding:0 28px 24px 28px;">
               <div style="background-color:#F4F9F5;border:1px solid #DFECE2;border-radius:12px;padding:12px 14px;font-size:12.5px;line-height:1.5;color:#475D4F;">
-                <strong style="color:#086B32;">ChopPay Escrow Protection:</strong> Never share your 6-digit delivery confirmation code until your order is physically in your hands. Payments are processed securely via Monime Sierra Leone (Orange Money, AfriMoney &amp; Q Money).
+                ${footerNoticeHtml ?? defaultFooterNotice}
               </div>
             </td>
           </tr>
           <tr>
             <td style="background-color:#F9FCF9;border-top:1px solid #E5EFE7;padding:16px 28px;text-align:center;font-size:12px;color:#687B6F;">
               <strong>ChopPay Sierra Leone</strong> • Freetown • Bo • Kenema • Makeni<br />
-              Official automated message from SL-CHOPPAY. Please do not share private payment or delivery codes.
+              Official automated message from SL-CHOPPAY. Please do not share private verification, payment, or delivery codes.
             </td>
           </tr>
         </table>
@@ -182,6 +188,115 @@ export const verifySmtpConnection = internalAction({
         verified: false,
         error: err instanceof Error ? err.message.slice(0, 250) : String(err),
       };
+    }
+  },
+});
+
+/**
+ * Direct synchronous SMTP dispatcher for Admin Web Panel 2FA Login OTPs.
+ * Sends the 6-digit verification code immediately and records only a REDACTED
+ * audit entry in `email_outbox` — NEVER storing plaintext OTP digits in Convex DB.
+ */
+export const sendAdminLoginOtpEmail = internalAction({
+  args: {
+    toEmail: v.string(),
+    displayName: v.string(),
+    otpCode: v.string(),
+    expiresMinutes: v.number(),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{ delivered: boolean; error?: string }> => {
+    const cleanEmail = args.toEmail.trim().toLowerCase();
+    const subject = "ChopPay Admin Sign-In Verification Code (OTP)";
+    const dedupeKey = `admin_otp_${cleanEmail}_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+
+    const host = getConfiguredEnv(process.env.SMTP_HOST);
+    const portRaw = getConfiguredEnv(process.env.SMTP_PORT);
+    const user = getConfiguredEnv(process.env.SMTP_USER);
+    const pass =
+      getConfiguredEnv(process.env.SMTP_PASS) ??
+      getConfiguredEnv(process.env.SMTP_PASSWORD);
+    const from = getConfiguredEnv(process.env.SMTP_FROM) ?? user;
+    const senderName =
+      getConfiguredEnv(process.env.SMTP_APP_NAME) ?? "ChopPay Sierra Leone";
+
+    if (!host || !portRaw || !user || !pass || !from) {
+      await ctx.runMutation(internal.emailOutbox.recordRedactedEmailLog, {
+        dedupeKey,
+        toEmail: cleanEmail,
+        templateType: "admin_login_otp",
+        subject,
+        status: "skipped_unconfigured",
+        lastError: "SMTP environment variables not configured on Convex.",
+      });
+      return { delivered: false, error: "SMTP email service is not configured." };
+    }
+
+    const port = Number(portRaw);
+    const secure = process.env.SMTP_SECURE === "true" || port === 465;
+    const safeName = args.displayName.replace(/[<>&"]/g, "");
+    const safeOtp = args.otpCode.replace(/[^0-9]/g, "");
+    const utcTime = new Date().toUTCString();
+
+    const innerHtml = `
+      <h2 style="margin:0 0 10px 0;font-size:20px;color:#086B32;">Admin Login Verification Code</h2>
+      <p style="margin:0 0 14px 0;">Hello <strong>${safeName}</strong>,</p>
+      <p style="margin:0 0 18px 0;">A sign-in attempt was started for your ChopPay Administrator Web Panel account. Enter this one-time verification code to complete your login:</p>
+      <div style="background-color:#F4F9F5;border:2px dashed #1EB53A;border-radius:16px;padding:22px 16px;text-align:center;margin:0 0 18px 0;">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:#475D4F;margin-bottom:8px;">One-Time Passcode (OTP)</div>
+        <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:36px;font-weight:900;letter-spacing:10px;color:#086B32;">${safeOtp}</div>
+        <div style="font-size:12.5px;color:#586B5E;margin-top:10px;">Expires in <strong>${args.expiresMinutes} minutes</strong> • Single-use only</div>
+      </div>
+      <p style="margin:0;font-size:13px;color:#586B5E;">Requested at: ${utcTime}</p>
+    `;
+
+    const textBody = `ChopPay Sierra Leone — Admin Sign-In Verification Code\n\nHello ${args.displayName},\nYour one-time admin verification code is: ${safeOtp}\nThis code expires in ${args.expiresMinutes} minutes and can only be used once.\n\nIf you did not attempt to sign in, do not share this code and change your admin password immediately.`;
+
+    const adminFooterNotice =
+      '<strong style="color:#B42318;">Admin Security Alert:</strong> Never share this 6-digit OTP code with anyone — ChopPay support will never ask for it. If you did not attempt to sign in, change your admin password immediately.';
+
+    try {
+      const transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: { user, pass },
+        connectionTimeout: 15000,
+        greetingTimeout: 10000,
+      });
+
+      const info = await transporter.sendMail({
+        from: `${senderName} <${from}>`,
+        to: cleanEmail,
+        subject,
+        text: textBody,
+        html: wrapBrandedChopPayEmail(subject, innerHtml, adminFooterNotice),
+      });
+
+      await ctx.runMutation(internal.emailOutbox.recordRedactedEmailLog, {
+        dedupeKey,
+        toEmail: cleanEmail,
+        templateType: "admin_login_otp",
+        subject,
+        status: "sent",
+        providerMessageId: info.messageId,
+      });
+
+      return { delivered: true };
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message.slice(0, 250) : String(error);
+      await ctx.runMutation(internal.emailOutbox.recordRedactedEmailLog, {
+        dedupeKey,
+        toEmail: cleanEmail,
+        templateType: "admin_login_otp",
+        subject,
+        status: "failed",
+        lastError: msg,
+      });
+      return { delivered: false, error: msg };
     }
   },
 });

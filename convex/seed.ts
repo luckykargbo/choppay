@@ -394,12 +394,29 @@ export const clearDevelopmentDemoData = internalMutation({
         .collect();
       for (const s of staff) await ctx.db.delete(s._id);
 
+      const sessions = await ctx.db
+        .query("table_sessions")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", rest._id))
+        .collect();
+      for (const sess of sessions) await ctx.db.delete(sess._id);
+
+      const wallet = await ctx.db
+        .query("merchant_wallets")
+        .withIndex("by_restaurant", (q) => q.eq("restaurantId", rest._id))
+        .unique();
+      if (wallet) await ctx.db.delete(wallet._id);
+
+      if (rest.businessId) {
+        const biz = await ctx.db.get(rest.businessId);
+        if (biz) await ctx.db.delete(biz._id);
+      }
+
       await ctx.db.delete(rest._id);
       deletedRestaurants++;
     }
 
     const demoProfiles = (await ctx.db.query("profiles").collect()).filter(
-      (p) => p.isDemoSeed === true
+      (p) => p.isDemoSeed === true || p.email.toLowerCase().endsWith("@choppay.sl")
     );
     for (const p of demoProfiles) {
       await ctx.db.delete(p._id);

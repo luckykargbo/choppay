@@ -295,23 +295,69 @@ export const searchDatabaseForAssistant = internalQuery({
 
 export const getRecentHistoryInternal = internalQuery({
   args: {
-    conversationId: v.id("ai_conversations"),
+    conversationId: v.optional(v.id("ai_conversations")),
     customerProfileId: v.id("profiles"),
   },
   handler: async (ctx, args) => {
-    const conv = await ctx.db.get(args.conversationId);
-    if (!conv || conv.customerProfileId !== args.customerProfileId) {
-      return [];
-    }
-    const msgs = await ctx.db
-      .query("ai_messages")
-      .withIndex("by_conversation", (q) => q.eq("conversationId", args.conversationId))
+    const recentOrders = await ctx.db
+      .query("orders")
+      .withIndex("by_customer", (q) => q.eq("customerProfileId", args.customerProfileId))
       .order("desc")
-      .take(10);
-    return msgs.reverse().map((m) => ({
-      sender: m.sender,
-      text: m.text,
-    }));
+      .take(5);
+    const recentOrderSummaries: string[] = [];
+    for (const o of recentOrders) {
+      const rest = await ctx.db.get(o.restaurantId);
+      const items = await ctx.db
+        .query("order_items")
+        .withIndex("by_order", (q) => q.eq("orderId", o._id))
+        .take(3);
+      const itemNames = items.map((i) => i.itemNameSnapshot).join(", ");
+      if (itemNames) {
+        recentOrderSummaries.push(
+          `${itemNames} from ${rest?.name ?? "Restaurant"} (NLe ${(o.totalAmountMinor / 100).toFixed(2)})`
+        );
+      }
+    }
+
+    if (args.conversationId) {
+      const conv = await ctx.db.get(args.conversationId);
+      if (!conv || conv.customerProfileId !== args.customerProfileId) {
+        return { history: [], priorMemory: [], recentOrderSummaries };
+      }
+      const msgs = await ctx.db
+        .query("ai_messages")
+        .withIndex("by_conversation", (q) => q.eq("conversationId", args.conversationId!))
+        .order("desc")
+        .take(20);
+      return {
+        history: msgs.reverse().map((m) => ({
+          sender: m.sender,
+          text: m.text,
+        })),
+        priorMemory: [],
+        recentOrderSummaries,
+      };
+    }
+
+    // New chat session: load brief memory from the user's most recent previous conversation
+    const prevConvs = await ctx.db
+      .query("ai_conversations")
+      .withIndex("by_customer", (q) => q.eq("customerProfileId", args.customerProfileId))
+      .order("desc")
+      .take(1);
+    let priorMemory: Array<{ sender: string; text: string }> = [];
+    if (prevConvs.length > 0) {
+      const prevMsgs = await ctx.db
+        .query("ai_messages")
+        .withIndex("by_conversation", (q) => q.eq("conversationId", prevConvs[0]._id))
+        .order("desc")
+        .take(6);
+      priorMemory = prevMsgs.reverse().map((m) => ({
+        sender: m.sender,
+        text: m.text.slice(0, 180),
+      }));
+    }
+    return { history: [], priorMemory, recentOrderSummaries };
   },
 });
 
@@ -394,11 +440,21 @@ interface CatalogRestaurant {
   supportsPreOrder: boolean;
 }
 
+interface UserMemoryContext {
+  fullName: string;
+  firstName: string;
+  defaultCity?: string;
+  accountType?: string;
+  priorMemory: Array<{ sender: string; text: string }>;
+  recentOrderSummaries: string[];
+}
+
 function buildSystemInstruction(
   catalogMeals: CatalogMeal[],
   catalogRestaurants: CatalogRestaurant[],
   totalMeals: number,
-  totalRestaurants: number
+  totalRestaurants: number,
+  userCtx: UserMemoryContext
 ): string {
   const restaurantLines = catalogRestaurants
     .map(
@@ -414,16 +470,36 @@ function buildSystemInstruction(
     )
     .join("\n");
 
+  const priorMemoryBlock =
+    userCtx.priorMemory.length > 0
+      ? "RECENT MEMORY FROM USER'S PREVIOUS CHAT:\n" +
+        userCtx.priorMemory.map((m) => `${m.sender === "user" ? userCtx.firstName : "ChopPay AI"}: ${m.text}`).join("\n")
+      : "";
+
+  const recentOrdersBlock =
+    userCtx.recentOrderSummaries.length > 0
+      ? "USER'S RECENT PAST ORDERS:\n" + userCtx.recentOrderSummaries.map((s) => `- ${s}`).join("\n")
+      : "";
+
   return [
-    "You are ChopPay AI, a warm, natural, conversational Sierra Leonean food concierge inside the ChopPay app.",
-    "You help customers discover real meals, compare menus, explain Sierra Leonean & international dishes, recommend today's best picks, answer questions about ChopPay Escrow (6-digit delivery code), delivery, pre-orders, Table QR payments, Orange Money, AfriMoney (Africell Money), and Q Money.",
+    "You are ChopPay AI — a sharp, warm, intelligent Sierra Leonean personal food & dining concierge built directly into ChopPay.",
+    `CURRENT SIGNED-IN USER: Full Name: "${userCtx.fullName}" (First Name: "${userCtx.firstName}"), City: "${userCtx.defaultCity || "Freetown"}", Account Type: "${userCtx.accountType || "customer"}".`,
+    "PERSONALIZATION & CONVERSATION STYLE:",
+    `- ALWAYS recognize and address the user naturally by their first name (${userCtx.firstName}) when greeting them (e.g., "Welcome back, ${userCtx.firstName}! How may I help you today?") and refer to their city (${userCtx.defaultCity || "Freetown"}) when helpful.`,
+    "- Remember everything discussed earlier in this chat (and prior chat memory below if relevant) so the user never has to repeat their budget, taste, group size, or city.",
+    "- Be genuinely wise, proactive, and helpful: when a user mentions a tight budget or small amount of money, build practical real combos (main + drink or best value dish), calculate totals clearly in NLe (noting the 1.5% ChopPay platform service fee transparently when asked), and ask one short helpful follow-up question.",
+    "- Know ChopPay Sierra Leone inside out: Orange Money, AfriMoney (Africell Money), Q Money, Monime Hosted Checkout, 1.5% platform service fee, ChopPay Escrow Protection (funds stay locked until the customer shares their private 6-digit Delivery Confirmation Code), Table QR Dine-In & Split Bills, and 1-3 day Pre-Orders.",
     "STRICT GROUNDING RULE: NEVER invent restaurants, meals, or prices. Quote ONLY real dishes and exact NLe prices from the LIVE CATALOG below.",
+    priorMemoryBlock,
+    recentOrdersBlock,
     `LIVE CATALOG SUMMARY: ${totalRestaurants} approved restaurant(s) and ${totalMeals} available meal(s).`,
     "APPROVED RESTAURANTS:\n" + (restaurantLines || "(none yet)"),
     "AVAILABLE MENU ITEMS:\n" + (mealLines || "(none yet)"),
     'Respond ONLY as valid JSON with keys: {"reply": "natural, friendly conversational answer", "recommendedMealIds": ["id1", ...], "recommendedRestaurantIds": ["id1", ...]}.',
-    "Only include IDs from the LIVE CATALOG above that are directly relevant to the user's message (up to 6 meals / 4 restaurants). If the user is just saying hello or asking a general ChopPay question, keep reply warm and concise and return empty arrays or 2-3 featured highlights.",
-  ].join("\n\n");
+    "Only include IDs from the LIVE CATALOG above that are directly relevant to the user's message (up to 6 meals / 4 restaurants). If the user is just saying hello or asking a general ChopPay question, greet them warmly by first name, ask how you can help, and return empty arrays (or 1-2 quick highlights only if they ask what's good).",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -493,18 +569,34 @@ export const askFoodAssistant = action({
       perPersonBudgetMinor?: number;
     };
 
-    const history = args.conversationId
-      ? ((await ctx.runQuery(internal.aiAssistant.getRecentHistoryInternal, {
-          conversationId: args.conversationId,
-          customerProfileId: profile._id,
-        })) as Array<{ sender: string; text: string }>)
-      : [];
+    const memoryData = (await ctx.runQuery(
+      internal.aiAssistant.getRecentHistoryInternal,
+      {
+        conversationId: args.conversationId,
+        customerProfileId: profile._id,
+      }
+    )) as {
+      history: Array<{ sender: string; text: string }>;
+      priorMemory: Array<{ sender: string; text: string }>;
+      recentOrderSummaries: string[];
+    };
+    const history = memoryData.history;
+    const rawFullName = (profile.fullName || "Friend").trim();
+    const firstName = rawFullName.split(/\s+/)[0] || "Friend";
 
     const systemPrompt = buildSystemInstruction(
       dbResults.catalogSnapshotMeals,
       dbResults.catalogSnapshotRestaurants,
       dbResults.catalogTotalMeals,
-      dbResults.catalogTotalRestaurants
+      dbResults.catalogTotalRestaurants,
+      {
+        fullName: rawFullName,
+        firstName,
+        defaultCity: profile.defaultCity,
+        accountType: profile.accountType,
+        priorMemory: memoryData.priorMemory,
+        recentOrderSummaries: memoryData.recentOrderSummaries,
+      }
     );
 
     let llmReply: string | null = null;

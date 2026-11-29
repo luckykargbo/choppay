@@ -203,14 +203,74 @@ export const validateTableQr = query({
       };
     }
 
-    // Case 2: Table-specific QR token (`choppay_tbl_...`)
-    const table = await ctx.db
+    // Case 2: Table-specific QR token (`choppay_tbl_...`), session code (`TBL-...`), or manual table number (`5`, `T5`, `Table 5`)
+    let table = await ctx.db
       .query("restaurant_tables")
       .withIndex("by_qr_token", (q) => q.eq("qrToken", cleanToken))
       .unique();
 
+    // Fallback 2a: Match by active table session code (e.g. "TBL-123456")
+    if (!table && cleanToken.length >= 4) {
+      const upper = cleanToken.toUpperCase();
+      const sessions = await ctx.db.query("table_sessions").collect();
+      const matchedSession = sessions.find(
+        (s) =>
+          s.sessionCode.toUpperCase() === upper &&
+          (s.status === "open" || s.status === "partially_paid" || s.status === "paid")
+      );
+      if (matchedSession) {
+        table = await ctx.db.get(matchedSession.tableId);
+      }
+    }
+
+    // Fallback 2b: Match by manual table number (e.g. "5", "T5", "T-5", "Table 5") across approved restaurants
+    if (!table && cleanToken.length >= 1 && cleanToken.length <= 24) {
+      const normalizeTableKey = (s: string) =>
+        s
+          .trim()
+          .toLowerCase()
+          .replace(/^table\s*/i, "")
+          .replace(/^t[-_\s]*/i, "")
+          .replace(/[^a-z0-9]/g, "");
+      const targetKey = normalizeTableKey(cleanToken);
+      if (targetKey.length > 0) {
+        const allTables = (await ctx.db.query("restaurant_tables").collect()).filter(
+          (t) => t.isActive
+        );
+        const candidates = [];
+        for (const t of allTables) {
+          const tKey = normalizeTableKey(t.tableNumber);
+          if (
+            t.tableNumber.trim().toLowerCase() === cleanToken.toLowerCase() ||
+            tKey === targetKey
+          ) {
+            const rest = await ctx.db.get(t.restaurantId);
+            if (rest && rest.verificationStatus === "approved") {
+              const openSess = await ctx.db
+                .query("table_sessions")
+                .withIndex("by_table", (q) => q.eq("tableId", t._id))
+                .filter((q) =>
+                  q.or(
+                    q.eq(q.field("status"), "open"),
+                    q.eq(q.field("status"), "partially_paid")
+                  )
+                )
+                .first();
+              candidates.push({ table: t, hasOpenSession: Boolean(openSess) });
+            }
+          }
+        }
+        candidates.sort((a, b) => Number(b.hasOpenSession) - Number(a.hasOpenSession));
+        if (candidates.length > 0) {
+          table = candidates[0].table;
+        }
+      }
+    }
+
     if (!table || !table.isActive) {
-      throw new ConvexError("INVALID_QR: This table QR code is invalid or inactive.");
+      throw new ConvexError(
+        `INVALID_QR: No active table found for "${cleanToken}". Please scan the restaurant's printed ChopPay QR code or ask your waiter for the table code.`
+      );
     }
 
     const restaurant = await ctx.db.get(table.restaurantId);

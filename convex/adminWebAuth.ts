@@ -1265,7 +1265,7 @@ export const refundWebAdminPaymentInternal = internalMutation({
         await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
           dedupeKey: `admin_refund_${refundId}`,
           toEmail: customer.email,
-          templateType: "refund_issued",
+          templateType: "refund_notification",
           subject: `ChopPay Refund Confirmation — ${payment.transactionReference}`,
           textBody: `Your payment of NLe ${(refundAmountMinor / 100).toFixed(2)} (Ref: ${payment.transactionReference}) has been refunded by ChopPay Finance. Reason: ${cleanReason}`,
           htmlBody: `<h2>ChopPay Refund Confirmation</h2><p><strong>Reference:</strong> ${payment.transactionReference}</p><p><strong>Refunded Amount:</strong> NLe ${(refundAmountMinor / 100).toFixed(2)}</p><p><strong>Reason:</strong> ${cleanReason}</p>`,
@@ -1292,7 +1292,9 @@ export const refundWebAdminPaymentInternal = internalMutation({
       await ctx.scheduler.runAfter(0, internal.payments.dispatchMonimeRefundPayout, {
         refundId,
         paymentId: payment._id,
-        refundAmountMinor,
+        amountMinor: refundAmountMinor,
+        currencyCode: payment.currencyCode,
+        reason: cleanReason,
       });
     }
 
@@ -1368,11 +1370,11 @@ export const deleteWebAdminUserInternal = internalMutation({
     }
 
     // 4. Delete personal app state (carts, favourites, notifications, AI chats)
-    const [carts, favs, notifs, aiSessions] = await Promise.all([
+    const [carts, favs, notifs, aiConvs] = await Promise.all([
       ctx.db.query("carts").withIndex("by_customer", (q) => q.eq("customerProfileId", profile._id)).collect(),
       ctx.db.query("favourites").withIndex("by_customer", (q) => q.eq("customerProfileId", profile._id)).collect(),
       ctx.db.query("notifications").withIndex("by_profile", (q) => q.eq("profileId", profile._id)).collect(),
-      ctx.db.query("ai_chat_sessions").withIndex("by_profile", (q) => q.eq("profileId", profile._id)).collect(),
+      ctx.db.query("ai_conversations").withIndex("by_customer", (q) => q.eq("customerProfileId", profile._id)).collect(),
     ]);
     for (const c of carts) {
       const cItems = await ctx.db
@@ -1384,13 +1386,13 @@ export const deleteWebAdminUserInternal = internalMutation({
     }
     for (const f of favs) await ctx.db.delete(f._id);
     for (const n of notifs) await ctx.db.delete(n._id);
-    for (const sess of aiSessions) {
+    for (const conv of aiConvs) {
       const msgs = await ctx.db
-        .query("ai_chat_messages")
-        .withIndex("by_session", (q) => q.eq("sessionId", sess._id))
+        .query("ai_messages")
+        .withIndex("by_conversation", (q) => q.eq("conversationId", conv._id))
         .collect();
       for (const m of msgs) await ctx.db.delete(m._id);
-      await ctx.db.delete(sess._id);
+      await ctx.db.delete(conv._id);
     }
 
     // 5. Delete the profile itself so user can sign in & re-register fresh

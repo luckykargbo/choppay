@@ -251,7 +251,10 @@ export const listAllRefundsForAdmin = query({
           ctx.db.get(r.paymentId),
           ctx.db.get(r.requestedByProfileId),
         ]);
-        const restaurant = payment ? await ctx.db.get(payment.restaurantId) : null;
+        const restaurant =
+          payment && payment.restaurantId
+            ? await ctx.db.get(payment.restaurantId)
+            : null;
         return {
           ...r,
           transactionReference: payment?.transactionReference ?? "",

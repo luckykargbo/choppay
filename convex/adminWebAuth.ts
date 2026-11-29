@@ -957,7 +957,7 @@ export const getFinanceAnalyticsInternal = internalQuery({
     const channelTotals: Record<string, number> = {
       orange_money: 0,
       afrimoney: 0,
-      qmoney: 0,
+      q_money: 0,
       monime_checkout: 0,
     };
     for (const p of succeeded) {
@@ -995,11 +995,45 @@ export const getFinanceAnalyticsInternal = internalQuery({
       const vol = succeeded
         .filter((p) => p.createdAt >= bStart && p.createdAt < bEnd)
         .reduce((s, p) => s + p.amountMinor, 0);
-      const fee = holdsInRange
+      const orderFee = holdsInRange
         .filter((h) => h.createdAt >= bStart && h.createdAt < bEnd)
         .reduce((s, h) => s + (h.platformFeeMinor ?? 0), 0);
-      return { label, volumeMinor: vol, earningsMinor: fee };
+      const regFee = succeeded
+        .filter(
+          (p) =>
+            p.transactionReference.startsWith("REG-") &&
+            p.createdAt >= bStart &&
+            p.createdAt < bEnd
+        )
+        .reduce((s, p) => s + p.amountMinor, 0);
+      return { label, volumeMinor: vol, earningsMinor: orderFee + regFee };
     });
+
+    const recentPaymentsRaw = [...payments]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 50);
+    const recentPayments = await Promise.all(
+      recentPaymentsRaw.map(async (p) => {
+        const customer = await ctx.db.get(p.customerProfileId);
+        const restaurant = p.restaurantId
+          ? await ctx.db.get(p.restaurantId)
+          : null;
+        const isReg = p.transactionReference.startsWith("REG-");
+        return {
+          _id: p._id,
+          transactionReference: p.transactionReference,
+          purpose: isReg ? "Business Registration" : p.tableSessionId ? "Table QR Bill" : "Food Order",
+          paymentMethodLabel: p.paymentMethodLabel,
+          paymentChannel: p.paymentChannel ?? "monime_checkout",
+          amountMinor: p.amountMinor,
+          currencyCode: p.currencyCode,
+          status: p.status,
+          customerName: customer?.fullName ?? customer?.email ?? "User",
+          restaurantName: restaurant?.name ?? (isReg ? p.paymentMethodLabel.replace(/^Business Registration — /, "") : "ChopPay"),
+          createdAt: p.createdAt,
+        };
+      })
+    );
 
     // Quick multi-horizon summary (Today / 7d / 30d / 1y)
     const sumSince = (since: number) => ({
@@ -1036,10 +1070,11 @@ export const getFinanceAnalyticsInternal = internalQuery({
       channels: [
         { key: "orange_money", label: "Orange Money (m17)", amountMinor: channelTotals.orange_money, color: "#FF6B00" },
         { key: "afrimoney", label: "AfriMoney (m18)", amountMinor: channelTotals.afrimoney, color: "#7B2CBF" },
-        { key: "qmoney", label: "Q Money (m13)", amountMinor: channelTotals.qmoney, color: "#0096C7" },
+        { key: "q_money", label: "Q Money (m13)", amountMinor: channelTotals.q_money, color: "#0096C7" },
         { key: "monime_checkout", label: "Hosted Checkout", amountMinor: channelTotals.monime_checkout, color: "#1EB53A" },
       ],
       series,
+      recentPayments,
       settings: {
         businessRegistrationFeeMinor: settingsRow?.businessRegistrationFeeMinor ?? 0,
         platformServiceFeeBps: settingsRow?.platformServiceFeeBps ?? 150,

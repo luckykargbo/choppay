@@ -530,7 +530,10 @@ export const finalizeVerifiedPayment = internalMutation({
     }
 
     const customer = await ctx.db.get(payment.customerProfileId);
-    const restaurant = await ctx.db.get(payment.restaurantId);
+    const restaurant = payment.restaurantId
+      ? await ctx.db.get(payment.restaurantId)
+      : null;
+    const isRegistrationFee = payment.transactionReference.startsWith("REG-");
 
     if (
       args.outcome === "failed" ||
@@ -679,12 +682,18 @@ export const finalizeVerifiedPayment = internalMutation({
       restaurantId: payment.restaurantId,
       orderId: payment.orderId,
       tableSessionId: payment.tableSessionId,
-      restaurantNameSnapshot: restaurant?.name ?? "ChopPay Restaurant",
+      restaurantNameSnapshot:
+        restaurant?.name ??
+        (isRegistrationFee ? "ChopPay Business Registration" : "ChopPay Restaurant"),
       customerNameSnapshot: customer?.fullName ?? "Customer",
       amountPaidMinor: payment.amountMinor,
       currencyCode: payment.currencyCode,
       isSimulated: payment.isSimulated,
-      itemsSummaryJson: JSON.stringify(itemsSummary),
+      itemsSummaryJson: JSON.stringify(
+        isRegistrationFee && itemsSummary.length === 0
+          ? [{ name: "ChopPay Business Registration Fee", quantity: 1, lineTotalMinor: payment.amountMinor }]
+          : itemsSummary
+      ),
       issuedAt: now,
     });
 
@@ -693,17 +702,21 @@ export const finalizeVerifiedPayment = internalMutation({
       type: "payment",
       title: payment.isSimulated
         ? "[SIMULATION] Payment Confirmed"
-        : "Payment Confirmed",
-      body: `Receipt ${receiptNumber} issued for NLe ${(
-        payment.amountMinor / 100
-      ).toFixed(2)} at ${restaurant?.name ?? "restaurant"}.`,
+        : isRegistrationFee
+          ? "Registration Fee Confirmed"
+          : "Payment Confirmed",
+      body: isRegistrationFee
+        ? `Receipt ${receiptNumber} issued for your ChopPay Business Registration Fee of NLe ${(payment.amountMinor / 100).toFixed(2)}.`
+        : `Receipt ${receiptNumber} issued for NLe ${(
+            payment.amountMinor / 100
+          ).toFixed(2)} at ${restaurant?.name ?? "restaurant"}.`,
       relatedId: receiptId,
       isRead: false,
       createdAt: now,
     });
 
     // Notify restaurant owner in real time (NEVER include the customer's secret 6-digit code!)
-    if (restaurant) {
+    if (restaurant && !isRegistrationFee) {
       await ctx.db.insert("notifications", {
         profileId: restaurant.ownerProfileId,
         type: "order",
@@ -1233,10 +1246,16 @@ export const issueRefund = mutation({
   handler: async (ctx, args) => {
     const payment = await ctx.db.get(args.paymentId);
     if (!payment) throw new ConvexError("NOT_FOUND: Payment not found.");
+    if (!payment.restaurantId) {
+      throw new ConvexError(
+        "INVALID_STATE: Platform business registration fees cannot be refunded via restaurant refund endpoint."
+      );
+    }
+    const restaurantId = payment.restaurantId;
 
     const { profile } = await requireRestaurantPermission(
       ctx,
-      payment.restaurantId,
+      restaurantId,
       "canViewFinancials"
     );
 
@@ -1313,7 +1332,7 @@ export const issueRefund = mutation({
         });
         const wallet = await ctx.db
           .query("merchant_wallets")
-          .withIndex("by_restaurant", (q) => q.eq("restaurantId", payment.restaurantId))
+          .withIndex("by_restaurant", (q) => q.eq("restaurantId", restaurantId))
           .unique();
         if (wallet) {
           await ctx.db.patch(wallet._id, {
@@ -1337,7 +1356,7 @@ export const issueRefund = mutation({
       await ctx.db.insert("transaction_adjustments", {
         transactionId: txn._id,
         paymentId: payment._id,
-        restaurantId: payment.restaurantId,
+        restaurantId,
         actorProfileId: profile._id,
         adjustmentType: isFullRefund ? "refund" : "partial_refund",
         amountMinor: args.refundAmountMinor,
@@ -1701,12 +1720,28 @@ export const initiateBusinessRegistrationPayment = action({
     const ref = `REG-${Date.now().toString(36).toUpperCase()}`;
 
     if (!monimeToken || !monimeSpaceId) {
+      const simCode = `SIM-${ref.slice(-6)}`;
+      await ctx.runMutation(
+        internal.payments.recordBusinessRegistrationPaymentInternal,
+        {
+          transactionReference: ref,
+          idempotencyKey: args.idempotencyKey,
+          customerProfileId: profile._id,
+          businessName: args.businessName.trim(),
+          provider: "dev_simulator",
+          paymentChannel: "dev_simulator",
+          amountMinor: cfg.businessRegistrationFeeMinor,
+          currencyCode: cfg.currencyCode,
+          providerPaymentCode: simCode,
+          status: "succeeded",
+        }
+      );
       return {
         mode: "dev_simulator",
         transactionReference: ref,
         amountMinor: cfg.businessRegistrationFeeMinor,
         currencyCode: cfg.currencyCode,
-        paymentCode: `SIM-${ref.slice(-6)}`,
+        paymentCode: simCode,
       };
     }
 
@@ -1756,6 +1791,31 @@ export const initiateBusinessRegistrationPayment = action({
           ussdCode?: string;
           code?: string;
         };
+        const providerSessionId = data.result?.id ?? data.id;
+        const paymentCode =
+          data.result?.code ?? data.code ?? providerSessionId;
+        const ussdCode = data.result?.ussdCode ?? data.ussdCode;
+
+        await ctx.runMutation(
+          internal.payments.recordBusinessRegistrationPaymentInternal,
+          {
+            transactionReference: ref,
+            idempotencyKey: args.idempotencyKey,
+            customerProfileId: profile._id,
+            businessName: args.businessName.trim(),
+            provider: "monime",
+            paymentChannel: args.paymentChannel,
+            monimeProviderId: providerId,
+            customerPhoneNumber: cleanPhone,
+            amountMinor: cfg.businessRegistrationFeeMinor,
+            currencyCode: cfg.currencyCode,
+            providerSessionId,
+            providerPaymentCode: paymentCode,
+            providerUssdCode: ussdCode,
+            status: "processing",
+          }
+        );
+
         return {
           mode: "monime",
           transactionReference: ref,
@@ -1763,9 +1823,8 @@ export const initiateBusinessRegistrationPayment = action({
           currencyCode: cfg.currencyCode,
           channel: args.paymentChannel,
           monimeProviderId: providerId,
-          paymentCode:
-            data.result?.code ?? data.code ?? data.result?.id ?? data.id,
-          ussdCode: data.result?.ussdCode ?? data.ussdCode,
+          paymentCode,
+          ussdCode,
         };
       }
       if (resp.status === 403) {
@@ -1798,6 +1857,7 @@ export const initiateBusinessRegistrationPayment = action({
       },
       body: JSON.stringify({
         name: `ChopPay Business Registration — ${args.businessName.trim().slice(0, 40)}`,
+        reference: ref,
         successUrl: `${returnUrl}?status=submitted&ref=${encodeURIComponent(ref)}`,
         cancelUrl: `${returnUrl}?status=cancelled&ref=${encodeURIComponent(ref)}`,
         lineItems: [
@@ -1831,6 +1891,29 @@ export const initiateBusinessRegistrationPayment = action({
       id?: string;
       redirectUrl?: string;
     };
+    const providerSessionId = data.result?.id ?? data.id;
+    const checkoutUrl = data.result?.redirectUrl ?? data.redirectUrl;
+
+    await ctx.runMutation(
+      internal.payments.recordBusinessRegistrationPaymentInternal,
+      {
+        transactionReference: ref,
+        idempotencyKey: args.idempotencyKey,
+        customerProfileId: profile._id,
+        businessName: args.businessName.trim(),
+        provider: "monime",
+        paymentChannel:
+          args.paymentChannel === "monime_checkout"
+            ? "monime_checkout"
+            : args.paymentChannel,
+        amountMinor: cfg.businessRegistrationFeeMinor,
+        currencyCode: cfg.currencyCode,
+        providerSessionId,
+        providerCheckoutUrl: checkoutUrl,
+        status: "processing",
+      }
+    );
+
     return {
       mode: "monime",
       transactionReference: ref,
@@ -1838,7 +1921,255 @@ export const initiateBusinessRegistrationPayment = action({
       currencyCode: cfg.currencyCode,
       channel: "monime_checkout",
       requestedChannel: args.paymentChannel,
-      checkoutUrl: data.result?.redirectUrl ?? data.redirectUrl,
+      checkoutUrl,
     };
+  },
+});
+
+/**
+ * Persists a business registration fee payment into `payments` and `transactions`
+ * so Monime webhooks, server verification, and Finance & Treasury dashboards
+ * track every registration payment end-to-end.
+ */
+export const recordBusinessRegistrationPaymentInternal = internalMutation({
+  args: {
+    transactionReference: v.string(),
+    idempotencyKey: v.string(),
+    customerProfileId: v.id("profiles"),
+    businessName: v.string(),
+    provider: v.union(v.literal("monime"), v.literal("dev_simulator")),
+    paymentChannel: v.union(
+      v.literal("orange_money"),
+      v.literal("afrimoney"),
+      v.literal("q_money"),
+      v.literal("monime_checkout"),
+      v.literal("dev_simulator")
+    ),
+    monimeProviderId: v.optional(v.string()),
+    customerPhoneNumber: v.optional(v.string()),
+    amountMinor: v.number(),
+    currencyCode: v.string(),
+    providerSessionId: v.optional(v.string()),
+    providerCheckoutUrl: v.optional(v.string()),
+    providerPaymentCode: v.optional(v.string()),
+    providerUssdCode: v.optional(v.string()),
+    status: v.union(v.literal("processing"), v.literal("succeeded")),
+  },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("payments")
+      .withIndex("by_reference", (q) =>
+        q.eq("transactionReference", args.transactionReference)
+      )
+      .unique();
+    if (existing) return existing._id;
+
+    const now = Date.now();
+    const isSimulated = args.provider === "dev_simulator";
+    const paymentId = await ctx.db.insert("payments", {
+      transactionReference: args.transactionReference,
+      idempotencyKey: args.idempotencyKey,
+      customerProfileId: args.customerProfileId,
+      restaurantId: undefined,
+      provider: args.provider,
+      paymentChannel: args.paymentChannel,
+      monimeProviderId: args.monimeProviderId,
+      customerPhoneNumber: args.customerPhoneNumber,
+      isSimulated,
+      paymentMethodLabel: `Business Registration — ${args.businessName.slice(0, 40)}`,
+      providerSessionId: args.providerSessionId,
+      providerCheckoutUrl: args.providerCheckoutUrl,
+      providerPaymentCode: args.providerPaymentCode,
+      providerUssdCode: args.providerUssdCode,
+      amountMinor: args.amountMinor,
+      currencyCode: args.currencyCode,
+      status: args.status,
+      expiresAt: now + PAYMENT_TIMEOUT_MS,
+      verifiedAt: args.status === "succeeded" ? now : undefined,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await ctx.db.insert("transactions", {
+      transactionCode: generateReference("TXN"),
+      paymentId,
+      paymentReference: args.transactionReference,
+      restaurantId: undefined,
+      customerProfileId: args.customerProfileId,
+      provider: args.provider,
+      paymentMethod: args.paymentChannel,
+      currencyCode: args.currencyCode,
+      originalAmountMinor: args.amountMinor,
+      amountPaidMinor: args.status === "succeeded" ? args.amountMinor : 0,
+      outstandingAmountMinor: args.status === "succeeded" ? 0 : args.amountMinor,
+      refundedAmountMinor: 0,
+      status: args.status,
+      providerReference: args.providerSessionId,
+      webhookVerified: args.status === "succeeded",
+      isSimulated,
+      createdAt: now,
+      completedAt: args.status === "succeeded" ? now : undefined,
+      updatedAt: now,
+    });
+
+    return paymentId;
+  },
+});
+
+/**
+ * Verifies a pending registration payment directly against Monime's API
+ * (scheduled automatically when a merchant completes onboarding after returning
+ * from Monime Hosted Checkout).
+ */
+export const verifyRegistrationPaymentByRefInternal = internalAction({
+  args: { transactionReference: v.string() },
+  handler: async (ctx, args): Promise<Record<string, unknown>> => {
+    const payment = (await ctx.runQuery(
+      internal.payments.getPaymentByReferenceInternal,
+      { transactionReference: args.transactionReference }
+    )) as {
+      _id: Id<"payments">;
+      transactionReference: string;
+      status: string;
+      isSimulated: boolean;
+      providerSessionId?: string;
+      providerCheckoutUrl?: string;
+      amountMinor: number;
+      currencyCode: string;
+    } | null;
+    if (!payment || payment.status === "succeeded" || payment.isSimulated) {
+      return { skipped: true };
+    }
+    const monimeToken = getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN);
+    const monimeSpaceId = getConfiguredEnv(process.env.MONIME_SPACE_ID);
+    if (!monimeToken || !monimeSpaceId || !payment.providerSessionId) {
+      return { skipped: true };
+    }
+
+    const isCheckoutSession =
+      Boolean(payment.providerCheckoutUrl) ||
+      payment.providerSessionId.startsWith("scs-");
+    const endpoint = isCheckoutSession
+      ? `https://api.monime.io/v1/checkout-sessions/${encodeURIComponent(payment.providerSessionId)}`
+      : `https://api.monime.io/v1/payment-codes/${encodeURIComponent(payment.providerSessionId)}`;
+
+    const resp = await fetch(endpoint, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${monimeToken}`,
+        "Monime-Space-Id": monimeSpaceId,
+      },
+    });
+    if (!resp.ok) return { checked: false, status: resp.status };
+
+    const rawText = await resp.text();
+    const json = JSON.parse(rawText) as {
+      result?: Record<string, unknown>;
+      status?: string;
+    };
+    const obj = json.result ?? json;
+    const rawStatus = String(obj.status ?? "").toLowerCase();
+    if (
+      rawStatus === "completed" ||
+      rawStatus === "processed" ||
+      rawStatus === "paid" ||
+      rawStatus === "succeeded"
+    ) {
+      await ctx.runMutation(internal.payments.finalizeVerifiedPayment, {
+        transactionReference: payment.transactionReference,
+        providerEventId: `reg_poll_${payment.providerSessionId}_${rawStatus}`,
+        expectedAmountMinor: payment.amountMinor,
+        expectedCurrencyCode: payment.currencyCode,
+        outcome: "succeeded",
+        signatureVerified: true,
+        rawPayloadJson: rawText,
+      });
+      return { checked: true, settled: true };
+    }
+    return { checked: true, settled: false, rawStatus };
+  },
+});
+
+/**
+ * Reconciles an already-paid business registration fee from a restaurant record
+ * into `payments` and `transactions` (idempotent by `transactionReference`).
+ */
+export const reconcileExistingRegistrationPaymentInternal = internalMutation({
+  args: {
+    restaurantId: v.id("restaurants"),
+    amountMinor: v.number(),
+    paymentChannel: v.optional(
+      v.union(
+        v.literal("orange_money"),
+        v.literal("afrimoney"),
+        v.literal("q_money"),
+        v.literal("monime_checkout")
+      )
+    ),
+  },
+  handler: async (ctx, args) => {
+    const rest = await ctx.db.get(args.restaurantId);
+    if (!rest || !rest.registrationPaymentReference) {
+      throw new ConvexError("Restaurant or registration payment reference not found.");
+    }
+    const ref = rest.registrationPaymentReference.trim();
+    const existing = await ctx.db
+      .query("payments")
+      .withIndex("by_reference", (q) => q.eq("transactionReference", ref))
+      .unique();
+    if (existing) {
+      return { alreadyRecorded: true, paymentId: existing._id, ref };
+    }
+
+    const ts = rest.createdAt ?? Date.now();
+    const channel = args.paymentChannel ?? "orange_money";
+    const paymentId = await ctx.db.insert("payments", {
+      transactionReference: ref,
+      idempotencyKey: `reconcile-${ref}`,
+      customerProfileId: rest.ownerProfileId,
+      restaurantId: rest._id,
+      provider: "monime",
+      paymentChannel: channel,
+      monimeProviderId:
+        channel === "orange_money"
+          ? "m17"
+          : channel === "afrimoney"
+            ? "m18"
+            : channel === "q_money"
+              ? "m13"
+              : undefined,
+      customerPhoneNumber: rest.phone,
+      isSimulated: false,
+      paymentMethodLabel: `Business Registration — ${rest.name}`,
+      amountMinor: args.amountMinor,
+      currencyCode: rest.currencyCode || "SLE",
+      status: "succeeded",
+      verifiedAt: ts,
+      createdAt: ts,
+      updatedAt: Date.now(),
+    });
+
+    await ctx.db.insert("transactions", {
+      transactionCode: generateReference("TXN"),
+      paymentId,
+      paymentReference: ref,
+      restaurantId: rest._id,
+      customerProfileId: rest.ownerProfileId,
+      provider: "monime",
+      paymentMethod: channel,
+      currencyCode: rest.currencyCode || "SLE",
+      originalAmountMinor: args.amountMinor,
+      amountPaidMinor: args.amountMinor,
+      outstandingAmountMinor: 0,
+      refundedAmountMinor: 0,
+      status: "succeeded",
+      webhookVerified: true,
+      isSimulated: false,
+      createdAt: ts,
+      completedAt: ts,
+      updatedAt: Date.now(),
+    });
+
+    return { reconciled: true, paymentId, ref, restaurantName: rest.name, amountMinor: args.amountMinor };
   },
 });

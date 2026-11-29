@@ -300,6 +300,31 @@ export const completeRestaurantOnboarding = mutation({
       updatedAt: now,
     });
 
+    if (args.registrationPaymentReference?.trim()) {
+      const regRef = args.registrationPaymentReference.trim();
+      const regPayment = await ctx.db
+        .query("payments")
+        .withIndex("by_reference", (q) => q.eq("transactionReference", regRef))
+        .unique();
+      if (regPayment) {
+        await ctx.db.patch(regPayment._id, { restaurantId, updatedAt: now });
+        const regTxn = await ctx.db
+          .query("transactions")
+          .withIndex("by_payment", (q) => q.eq("paymentId", regPayment._id))
+          .unique();
+        if (regTxn) {
+          await ctx.db.patch(regTxn._id, { restaurantId, updatedAt: now });
+        }
+        if (regPayment.status !== "succeeded") {
+          await ctx.scheduler.runAfter(
+            0,
+            internal.payments.verifyRegistrationPaymentByRefInternal,
+            { transactionReference: regRef }
+          );
+        }
+      }
+    }
+
     await writeAuditLog(ctx, {
       actorProfileId: profile._id,
       action: "restaurant.registered_pending_verification",

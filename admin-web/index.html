@@ -1102,6 +1102,33 @@
         '</div>'
       ).join("");
 
+      const recent = fin.recentPayments || [];
+      const recentDesktopRows = recent.map((p) =>
+        '<tr>' +
+          '<td><strong>' + esc(p.transactionReference) + '</strong><br/><span class="muted">' + new Date(p.createdAt).toLocaleString() + '</span></td>' +
+          '<td><span class="badge ok">' + esc(p.purpose) + '</span></td>' +
+          '<td><strong>' + esc(p.restaurantName) + '</strong><br/><span class="muted">' + esc(p.customerName) + '</span></td>' +
+          '<td>' + esc(String(p.paymentChannel || "").replace(/_/g, " ")) + '</td>' +
+          '<td><strong>' + fmtNle(p.amountMinor) + '</strong></td>' +
+          '<td>' + badge(p.status) + '</td>' +
+        '</tr>'
+      ).join("") || '<tr><td colspan="6" class="empty">No payments recorded yet.</td></tr>';
+
+      const recentMobileCards = recent.map((p) =>
+        '<div class="m-card">' +
+          '<div class="m-card-head">' +
+            '<div><div class="m-card-title">' + esc(p.restaurantName) + '</div><div class="m-card-sub">' + esc(p.transactionReference) + ' &bull; ' + esc(p.purpose) + '</div></div>' +
+            badge(p.status) +
+          '</div>' +
+          '<div class="m-meta">' +
+            '<div class="m-meta-item"><div class="m-meta-k">Amount</div><div class="m-meta-v">' + fmtNle(p.amountMinor) + '</div></div>' +
+            '<div class="m-meta-item"><div class="m-meta-k">Channel</div><div class="m-meta-v">' + esc(String(p.paymentChannel || "").replace(/_/g, " ")) + '</div></div>' +
+            '<div class="m-meta-item"><div class="m-meta-k">Payer</div><div class="m-meta-v">' + esc(p.customerName) + '</div></div>' +
+            '<div class="m-meta-item"><div class="m-meta-k">Date</div><div class="m-meta-v">' + new Date(p.createdAt).toLocaleDateString() + '</div></div>' +
+          '</div>' +
+        '</div>'
+      ).join("") || '<div class="empty">No payments recorded yet.</div>';
+
       el.innerHTML =
         '<div class="role-hero">' +
           '<div><h3>ChopPay Finance &amp; Treasury Analytics</h3><p>Live daily, weekly, monthly &amp; annual earnings, Monime channel pie chart, and dynamic registration fees.</p></div>' +
@@ -1131,6 +1158,11 @@
               '<div class="legend-list">' + legendHtml + '</div>' +
             '</div>' +
           '</div>' +
+        '</div>' +
+        '<div class="panel">' +
+          '<div class="panel-head"><h3>Recent Payments &amp; Registration Fees (' + esc(recent.length) + ')</h3><span class="badge ok">Live Ledger</span></div>' +
+          '<div class="desktop-table-wrap"><table><thead><tr><th>Reference</th><th>Purpose</th><th>Business / Payer</th><th>Channel</th><th>Amount</th><th>Status</th></tr></thead><tbody>' + recentDesktopRows + '</tbody></table></div>' +
+          '<div class="mobile-card-list">' + recentMobileCards + '</div>' +
         '</div>' +
         '<div class="panel">' +
           '<div class="panel-head"><h3>Dynamic Business Registration Fee &amp; Payout Settings</h3><span class="badge ok">Live Mobile Money Pricing</span></div>' +

@@ -130,10 +130,16 @@ export const addReconciliationNote = mutation({
   handler: async (ctx, args) => {
     const txn = await ctx.db.get(args.transactionId);
     if (!txn) throw new ConvexError("NOT_FOUND: Transaction not found.");
+    if (!txn.restaurantId) {
+      throw new ConvexError(
+        "INVALID_STATE: Platform registration transactions are reconciled by ChopPay Finance Admin."
+      );
+    }
+    const restaurantId = txn.restaurantId;
 
     const { profile } = await requireRestaurantPermission(
       ctx,
-      txn.restaurantId,
+      restaurantId,
       "canViewFinancials"
     );
 
@@ -144,7 +150,7 @@ export const addReconciliationNote = mutation({
     const adjId = await ctx.db.insert("transaction_adjustments", {
       transactionId: txn._id,
       paymentId: txn.paymentId,
-      restaurantId: txn.restaurantId,
+      restaurantId,
       actorProfileId: profile._id,
       adjustmentType: "reconciliation_note",
       amountMinor: 0,

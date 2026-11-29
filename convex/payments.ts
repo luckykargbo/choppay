@@ -24,17 +24,20 @@ const PAYMENT_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 function extractMonimeErrorMessage(rawBody: string): string {
   try {
     const parsed = JSON.parse(rawBody) as {
-      error?: { message?: string; reason?: string };
+      error?: { message?: string; reason?: string; details?: unknown };
       message?: string;
     };
     const msg = parsed.error?.message ?? parsed.message;
+    const details = parsed.error?.details
+      ? ` ${JSON.stringify(parsed.error.details)}`
+      : "";
     if (msg && msg.trim().length > 0) {
-      return msg.trim().slice(0, 180);
+      return `${msg.trim()}${details}`.slice(0, 360);
     }
   } catch {
     // Non-JSON response body
   }
-  return rawBody.trim().slice(0, 180);
+  return rawBody.trim().slice(0, 360);
 }
 
 /**
@@ -1519,7 +1522,7 @@ export const dispatchMonimeRefundPayout = internalAction({
       headers: {
         Authorization: `Bearer ${monimeToken}`,
         "Monime-Space-Id": monimeSpaceId,
-        "Idempotency-Key": `refund_${args.refundId}`,
+        "Idempotency-Key": `refund_${args.refundId}_v2`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -1533,7 +1536,7 @@ export const dispatchMonimeRefundPayout = internalAction({
         destination: {
           type: "momo",
           providerId,
-          accountNumber: normalizedPhone,
+          phoneNumber: normalizedPhone,
         },
         metadata: {
           refundId: args.refundId,

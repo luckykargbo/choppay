@@ -21,6 +21,22 @@ import { getConfiguredEnv } from "./lib/env";
 
 const PAYMENT_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 
+function extractMonimeErrorMessage(rawBody: string): string {
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      error?: { message?: string; reason?: string };
+      message?: string;
+    };
+    const msg = parsed.error?.message ?? parsed.message;
+    if (msg && msg.trim().length > 0) {
+      return msg.trim().slice(0, 180);
+    }
+  } catch {
+    // Non-JSON response body
+  }
+  return rawBody.trim().slice(0, 180);
+}
+
 /**
  * Returns the configured payment provider channels so the UI never displays
  * unsupported methods and clearly distinguishes live Monime vs Development Simulator.
@@ -914,6 +930,10 @@ export const initiatePayment = action({
 
     // === LIVE MONIME INTEGRATION (docs.monime.io) ===
     // Route A: Orange Money (m17), AfriMoney / Africell (m18), or Q Money (m13) via Monime Payment Codes API
+    // If the Monime API token does not yet have `paymentcode.paymentcodes:create` (HTTP 403),
+    // automatically fall back to Route B (Monime Hosted Checkout Sessions, which supports Orange Money,
+    // AfriMoney, Q Money & Card out of the box).
+    let fellBackToHostedCheckout = false;
     if (
       channel === "orange_money" ||
       channel === "afrimoney" ||
@@ -956,56 +976,64 @@ export const initiatePayment = action({
         }),
       });
 
-      if (!response.ok) {
+      if (response.ok) {
+        const body = (await response.json()) as {
+          result?: { id?: string; ussdCode?: string; code?: string };
+          id?: string;
+          ussdCode?: string;
+          code?: string;
+        };
+        const providerSessionId = body.result?.id ?? body.id;
+        const ussdCode = body.result?.ussdCode ?? body.ussdCode;
+        const paymentCode = body.result?.code ?? body.code ?? providerSessionId;
+
+        const updated = await ctx.runMutation(
+          internal.payments.attachProviderSession,
+          {
+            paymentId: payment._id,
+            providerSessionId,
+            providerPaymentCode: paymentCode,
+            providerUssdCode: ussdCode,
+            status: "processing",
+          }
+        );
+
+        return {
+          payment: updated,
+          mode: "monime",
+          channel,
+          monimeProviderId: providerId,
+          paymentCode,
+          ussdCode,
+        };
+      }
+
+      if (response.status === 403) {
+        fellBackToHostedCheckout = true;
+      } else {
         const errBody = await response.text();
+        const detail = extractMonimeErrorMessage(errBody);
         await ctx.runMutation(internal.payments.attachProviderSession, {
           paymentId: payment._id,
           status: "failed",
-          failureReason: `Monime Payment Code error (${response.status}): ${errBody.slice(0, 200)}`,
+          failureReason: `Monime Payment Code error (${response.status}): ${detail}`,
         });
         throw new ConvexError(
-          `PAYMENT_PROVIDER_ERROR: Could not create Monime ${channel} payment code (${response.status}).`
+          `PAYMENT_PROVIDER_ERROR: Could not create Monime ${channel} payment code (${response.status})${detail ? ` — ${detail}` : ""}.`
         );
       }
-
-      const body = (await response.json()) as {
-        result?: { id?: string; ussdCode?: string; code?: string };
-        id?: string;
-        ussdCode?: string;
-        code?: string;
-      };
-      const providerSessionId = body.result?.id ?? body.id;
-      const ussdCode = body.result?.ussdCode ?? body.ussdCode;
-      const paymentCode = body.result?.code ?? body.code ?? providerSessionId;
-
-      const updated = await ctx.runMutation(
-        internal.payments.attachProviderSession,
-        {
-          paymentId: payment._id,
-          providerSessionId,
-          providerPaymentCode: paymentCode,
-          providerUssdCode: ussdCode,
-          status: "processing",
-        }
-      );
-
-      return {
-        payment: updated,
-        mode: "monime",
-        channel,
-        monimeProviderId: providerId,
-        paymentCode,
-        ussdCode,
-      };
     }
 
     // Route B: Monime Hosted Checkout Sessions API (/v1/checkout-sessions)
+    const checkoutIdempotencyKey = fellBackToHostedCheckout
+      ? `${args.idempotencyKey}-cs`
+      : args.idempotencyKey;
     const response = await fetch("https://api.monime.io/v1/checkout-sessions", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${monimeToken}`,
         "Monime-Space-Id": monimeSpaceId!,
-        "Idempotency-Key": args.idempotencyKey,
+        "Idempotency-Key": checkoutIdempotencyKey,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -1038,13 +1066,14 @@ export const initiatePayment = action({
 
     if (!response.ok) {
       const errBody = await response.text();
+      const detail = extractMonimeErrorMessage(errBody);
       await ctx.runMutation(internal.payments.attachProviderSession, {
         paymentId: payment._id,
         status: "failed",
-        failureReason: `Monime Checkout error (${response.status}): ${errBody.slice(0, 200)}`,
+        failureReason: `Monime Checkout error (${response.status}): ${detail}`,
       });
       throw new ConvexError(
-        `PAYMENT_PROVIDER_ERROR: Could not initiate Monime checkout (${response.status}).`
+        `PAYMENT_PROVIDER_ERROR: Could not initiate Monime checkout (${response.status})${detail ? ` — ${detail}` : ""}.`
       );
     }
 
@@ -1110,10 +1139,14 @@ export const verifyMonimePaymentStatus = action({
       );
     }
 
+    const isCheckoutSession =
+      Boolean(payment.providerCheckoutUrl) ||
+      payment.providerSessionId.startsWith("scs-");
     const isPaymentCode =
-      payment.paymentChannel === "orange_money" ||
-      payment.paymentChannel === "afrimoney" ||
-      payment.paymentChannel === "q_money";
+      !isCheckoutSession &&
+      (payment.paymentChannel === "orange_money" ||
+        payment.paymentChannel === "afrimoney" ||
+        payment.paymentChannel === "q_money");
     const endpoint = isPaymentCode
       ? `https://api.monime.io/v1/payment-codes/${encodeURIComponent(payment.providerSessionId)}`
       : `https://api.monime.io/v1/checkout-sessions/${encodeURIComponent(payment.providerSessionId)}`;
@@ -1677,6 +1710,7 @@ export const initiateBusinessRegistrationPayment = action({
       };
     }
 
+    let fellBackToHostedCheckout = false;
     if (args.paymentChannel !== "monime_checkout") {
       const providerId =
         args.paymentChannel === "orange_money"
@@ -1715,39 +1749,51 @@ export const initiateBusinessRegistrationPayment = action({
           },
         }),
       });
-      if (!resp.ok) {
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          result?: { id?: string; ussdCode?: string; code?: string };
+          id?: string;
+          ussdCode?: string;
+          code?: string;
+        };
+        return {
+          mode: "monime",
+          transactionReference: ref,
+          amountMinor: cfg.businessRegistrationFeeMinor,
+          currencyCode: cfg.currencyCode,
+          channel: args.paymentChannel,
+          monimeProviderId: providerId,
+          paymentCode:
+            data.result?.code ?? data.code ?? data.result?.id ?? data.id,
+          ussdCode: data.result?.ussdCode ?? data.ussdCode,
+        };
+      }
+      if (resp.status === 403) {
+        // Token lacks `paymentcode.paymentcodes:create` — fall back cleanly
+        // to Monime Hosted Checkout (which accepts Orange Money, AfriMoney,
+        // Q Money & Card directly).
+        fellBackToHostedCheckout = true;
+      } else {
+        const detail = extractMonimeErrorMessage(await resp.text());
         throw new ConvexError(
-          `PAYMENT_PROVIDER_ERROR: Monime could not create ${args.paymentChannel} registration payment (${resp.status}).`
+          `PAYMENT_PROVIDER_ERROR: Monime could not create ${args.paymentChannel} registration payment (${resp.status})${detail ? ` — ${detail}` : ""}.`
         );
       }
-      const data = (await resp.json()) as {
-        result?: { id?: string; ussdCode?: string; code?: string };
-        id?: string;
-        ussdCode?: string;
-        code?: string;
-      };
-      return {
-        mode: "monime",
-        transactionReference: ref,
-        amountMinor: cfg.businessRegistrationFeeMinor,
-        currencyCode: cfg.currencyCode,
-        channel: args.paymentChannel,
-        monimeProviderId: providerId,
-        paymentCode: data.result?.code ?? data.code ?? data.result?.id ?? data.id,
-        ussdCode: data.result?.ussdCode ?? data.ussdCode,
-      };
     }
 
-    // Hosted Monime Checkout fallback
+    // Hosted Monime Checkout (direct or automatic fallback when Payment Codes permission is 403)
     const returnUrl =
       getConfiguredEnv(process.env.MONIME_CHECKOUT_RETURN_URL) ??
       "https://lovely-hedgehog-598.convex.site/payments/return";
+    const checkoutIdempotencyKey = fellBackToHostedCheckout
+      ? `${args.idempotencyKey}-cs`
+      : args.idempotencyKey;
     const resp = await fetch("https://api.monime.io/v1/checkout-sessions", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${monimeToken}`,
         "Monime-Space-Id": monimeSpaceId,
-        "Idempotency-Key": args.idempotencyKey,
+        "Idempotency-Key": checkoutIdempotencyKey,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -1770,12 +1816,14 @@ export const initiateBusinessRegistrationPayment = action({
           paymentPurpose: "business_registration",
           businessName: args.businessName.trim(),
           profileId: String(profile._id),
+          requestedChannel: args.paymentChannel,
         },
       }),
     });
     if (!resp.ok) {
+      const detail = extractMonimeErrorMessage(await resp.text());
       throw new ConvexError(
-        `PAYMENT_PROVIDER_ERROR: Monime could not create checkout session (${resp.status}).`
+        `PAYMENT_PROVIDER_ERROR: Monime could not create checkout session (${resp.status})${detail ? ` — ${detail}` : ""}.`
       );
     }
     const data = (await resp.json()) as {
@@ -1789,6 +1837,7 @@ export const initiateBusinessRegistrationPayment = action({
       amountMinor: cfg.businessRegistrationFeeMinor,
       currencyCode: cfg.currencyCode,
       channel: "monime_checkout",
+      requestedChannel: args.paymentChannel,
       checkoutUrl: data.result?.redirectUrl ?? data.redirectUrl,
     };
   },

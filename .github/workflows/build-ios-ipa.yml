@@ -25,6 +25,9 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Precache iOS artifacts
+        run: flutter precache --ios
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -41,12 +44,13 @@ jobs:
             --dart-define=CONVEX_DEPLOYMENT_URL=${{ inputs.convex_deployment_url }} \
             --dart-define=GOOGLE_WEB_CLIENT_ID=${{ inputs.google_web_client_id }}
 
-      - name: Package Runner.app into unsigned ChopPay-unsigned.ipa
+      - name: Package Runner.app into unsigned ChopPay-iOS-unsigned.ipa
         run: |
           mkdir -p build/ios/ipa/Payload
           cp -R build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app build/ios/ipa/Payload/
           cd build/ios/ipa
           zip -r ChopPay-iOS-unsigned.ipa Payload
+          ls -lh ChopPay-iOS-unsigned.ipa
 
       - name: Upload iOS IPA Artifact
         uses: actions/upload-artifact@v4

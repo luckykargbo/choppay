@@ -87,6 +87,8 @@ class ChopPayRepository {
     required bool supportsDelivery,
     required bool supportsDineIn,
     required bool supportsPreOrder,
+    String? verificationDocumentStorageId,
+    String? registrationPaymentReference,
   }) async {
     final res = await _convex.mutation('profiles:completeRestaurantOnboarding', {
       'accountKind': accountKind,
@@ -110,6 +112,33 @@ class ChopPayRepository {
       'supportsDelivery': supportsDelivery,
       'supportsDineIn': supportsDineIn,
       'supportsPreOrder': supportsPreOrder,
+      if (verificationDocumentStorageId != null &&
+          verificationDocumentStorageId.isNotEmpty)
+        'verificationDocumentStorageId': verificationDocumentStorageId,
+      if (registrationPaymentReference != null &&
+          registrationPaymentReference.isNotEmpty)
+        'registrationPaymentReference': registrationPaymentReference,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> getBusinessRegistrationFee() async {
+    final res = await _convex.query('payments:getBusinessRegistrationFee', {});
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> initiateBusinessRegistrationPayment({
+    required String businessName,
+    required String paymentChannel,
+    String? customerPhoneNumber,
+    required String idempotencyKey,
+  }) async {
+    final res = await _convex.action('payments:initiateBusinessRegistrationPayment', {
+      'businessName': businessName,
+      'paymentChannel': paymentChannel,
+      if (customerPhoneNumber != null && customerPhoneNumber.isNotEmpty)
+        'customerPhoneNumber': customerPhoneNumber,
+      'idempotencyKey': idempotencyKey,
     });
     return Map<String, dynamic>.from(res as Map);
   }

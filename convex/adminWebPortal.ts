@@ -1280,6 +1280,9 @@ export function renderChopPayAdminPortalHtml(): string {
       };
 
       const actionButtons = (r) =>
+        (r.verificationDocumentUrl
+          ? '<a class="btn" href="' + esc(r.verificationDocumentUrl) + '" target="_blank" rel="noopener noreferrer">View Document</a>'
+          : '') +
         (r.verificationStatus !== "approved"
           ? '<button class="btn primary" onclick="reviewRestaurant(\\'' + esc(r._id) + '\\', \\'approved\\')">Approve</button>'
           : '') +

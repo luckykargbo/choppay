@@ -78,6 +78,9 @@ export default defineSchema({
       v.literal("suspended")
     ),
     verificationNotes: v.optional(v.string()),
+    verificationDocumentStorageId: v.optional(v.id("_storage")),
+    verificationDocumentUrl: v.optional(v.string()),
+    registrationPaymentReference: v.optional(v.string()),
     verifiedByProfileId: v.optional(v.id("profiles")),
     verifiedAt: v.optional(v.number()),
     isDemoSeed: v.optional(v.boolean()),
@@ -126,6 +129,9 @@ export default defineSchema({
       v.literal("suspended")
     ),
     verificationNotes: v.optional(v.string()),
+    verificationDocumentStorageId: v.optional(v.id("_storage")),
+    verificationDocumentUrl: v.optional(v.string()),
+    registrationPaymentReference: v.optional(v.string()),
     verifiedByProfileId: v.optional(v.id("profiles")),
     verifiedAt: v.optional(v.number()),
     restaurantQrToken: v.optional(v.string()), // Restaurant-level QR token (lets dine-in customers pick a table)

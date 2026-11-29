@@ -90,7 +90,7 @@ void main() {
     expect(find.textContaining('No real money is transferred'), findsOneWidget);
   });
 
-  testWidgets('OnboardingScreen exposes Customer, Restaurant Owner & Business ONLY (never Admin)', (tester) async {
+  testWidgets('OnboardingScreen exposes Customer & Restaurant / Food Business ONLY (never Admin)', (tester) async {
     await tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
@@ -100,9 +100,8 @@ void main() {
       ),
     );
 
-    expect(find.text('Individual Customer'), findsOneWidget);
-    expect(find.text('Individual Restaurant Owner'), findsOneWidget);
-    expect(find.text('Registered Company / Business'), findsOneWidget);
+    expect(find.text('Customer'), findsOneWidget);
+    expect(find.text('Restaurant / Food Business'), findsOneWidget);
     expect(find.textContaining('Administrator'), findsNothing);
   });
 

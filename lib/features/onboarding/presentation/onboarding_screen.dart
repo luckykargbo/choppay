@@ -1,17 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:uuid/uuid.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/services/media_upload_service.dart';
 import '../../../core/theme/choppay_colors.dart';
 import '../../../core/widgets/choppay_buttons.dart';
 import '../../../core/widgets/choppay_logo.dart';
+import '../../../data/repositories/choppay_repository.dart';
 import '../../authentication/providers/auth_provider.dart';
 
-/// Screen 5.2 — Role-based Onboarding
-/// Supports ONLY publicly selectable account types:
-/// 1. Individual Customer
-/// 2. Individual Restaurant Owner
-/// 3. Registered Company / Business
+/// Screen 5.2 — Role-based Onboarding (Simplified 2-Choice Flow)
+/// Supports ONLY publicly selectable paths:
+/// 1. Customer
+/// 2. Restaurant / Food Business (with optional corporate details, business
+///    document upload for Admin/Support verification, and live Mobile Money
+///    registration fee payment when configured by Finance / Super Admin).
 /// NEVER exposes Administrator selection publicly.
 class OnboardingScreen extends ConsumerStatefulWidget {
   const OnboardingScreen({super.key});
@@ -22,7 +28,8 @@ class OnboardingScreen extends ConsumerStatefulWidget {
 
 class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final _formKey = GlobalKey<FormState>();
-  String _selectedType = 'customer'; // customer | restaurant_owner | business
+  String _selectedType = 'customer'; // customer | restaurant_owner
+  bool _isRegisteredCompany = false;
   bool _acceptedTerms = false;
 
   late final TextEditingController _nameCtrl;
@@ -42,6 +49,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   bool _supportsDelivery = true;
   bool _supportsDineIn = true;
   bool _supportsPreOrder = true;
+
+  // Business verification document upload
+  String? _documentStorageId;
+  bool _uploadingDoc = false;
+
+  // Live admin-configured Business Registration Fee + Mobile Money payment
+  int _regFeeMinor = 0;
+  bool _loadingFee = false;
+  String _paymentChannel = 'orange_money';
+  bool _payingFee = false;
+  String? _registrationPaymentRef;
+  String? _paymentInstruction;
 
   @override
   void initState() {
@@ -63,6 +82,110 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     _tradingNameCtrl.dispose();
     _regNumCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadRegistrationFee() async {
+    if (_loadingFee) return;
+    setState(() => _loadingFee = true);
+    try {
+      final res =
+          await ref.read(chopPayRepositoryProvider).getBusinessRegistrationFee();
+      if (!mounted) return;
+      setState(() {
+        _regFeeMinor = (res['businessRegistrationFeeMinor'] as num?)?.toInt() ?? 0;
+      });
+    } catch (_) {
+      // Keep default free fallback if offline during tests
+    } finally {
+      if (mounted) setState(() => _loadingFee = false);
+    }
+  }
+
+  Future<void> _pickAndUploadDocument(ImageSource source) async {
+    if (_uploadingDoc) return;
+    setState(() => _uploadingDoc = true);
+    try {
+      final storageId = await ref
+          .read(mediaUploadServiceProvider)
+          .pickAndUploadImage(source: source);
+      if (!mounted) return;
+      if (storageId != null) {
+        setState(() => _documentStorageId = storageId);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Business verification document uploaded securely!'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Document upload failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _uploadingDoc = false);
+    }
+  }
+
+  Future<void> _initiateRegistrationFeePayment() async {
+    final name = _restaurantNameCtrl.text.trim();
+    if (name.length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Enter your restaurant or business name first.'),
+        ),
+      );
+      return;
+    }
+    if (_paymentChannel != 'monime_checkout' && _phoneCtrl.text.trim().length < 6) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Enter your Sierra Leone mobile money phone number first.'),
+        ),
+      );
+      return;
+    }
+    setState(() => _payingFee = true);
+    try {
+      final res = await ref
+          .read(chopPayRepositoryProvider)
+          .initiateBusinessRegistrationPayment(
+            businessName: name,
+            paymentChannel: _paymentChannel,
+            customerPhoneNumber: _phoneCtrl.text.trim(),
+            idempotencyKey: const Uuid().v4(),
+          );
+      if (!mounted) return;
+      final refCode = res['transactionReference']?.toString();
+      final ussd = res['ussdCode']?.toString();
+      final payCode = res['paymentCode']?.toString();
+      final checkoutUrl = res['checkoutUrl']?.toString();
+
+      setState(() {
+        _registrationPaymentRef = refCode;
+        if (ussd != null && ussd.isNotEmpty) {
+          _paymentInstruction = 'Dial $ussd on your phone to complete payment (Ref: ${refCode ?? ''}).';
+        } else if (payCode != null && payCode.isNotEmpty) {
+          _paymentInstruction = 'Payment code: $payCode (Ref: ${refCode ?? ''}).';
+        } else if (checkoutUrl != null && checkoutUrl.isNotEmpty) {
+          _paymentInstruction = 'Monime Checkout opened (Ref: ${refCode ?? ''}).';
+        }
+      });
+
+      if (checkoutUrl != null && checkoutUrl.isNotEmpty) {
+        final uri = Uri.tryParse(checkoutUrl);
+        if (uri != null) {
+          await launchUrl(uri, mode: LaunchMode.externalApplication);
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not start payment: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _payingFee = false);
+    }
   }
 
   Future<void> _submit() async {
@@ -91,14 +214,15 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       return;
     }
 
+    final accountKind = _isRegisteredCompany ? 'business' : 'restaurant_owner';
     final ok = await notifier.completeRestaurantOnboarding(
-      accountKind: _selectedType,
+      accountKind: accountKind,
       ownerFullName: _nameCtrl.text.trim(),
       phoneNumber: _phoneCtrl.text.trim(),
       acceptedTerms: true,
-      legalBusinessName: _selectedType == 'business' ? _legalBusinessCtrl.text.trim() : null,
-      tradingName: _selectedType == 'business' ? _tradingNameCtrl.text.trim() : null,
-      registrationNumber: _selectedType == 'business' ? _regNumCtrl.text.trim() : null,
+      legalBusinessName: _isRegisteredCompany ? _legalBusinessCtrl.text.trim() : null,
+      tradingName: _isRegisteredCompany ? _tradingNameCtrl.text.trim() : null,
+      registrationNumber: _isRegisteredCompany ? _regNumCtrl.text.trim() : null,
       restaurantName: _restaurantNameCtrl.text.trim(),
       restaurantDescription: _restaurantDescCtrl.text.trim(),
       cuisineLabel: _cuisineCtrl.text.trim(),
@@ -109,6 +233,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       supportsDelivery: _supportsDelivery,
       supportsDineIn: _supportsDineIn,
       supportsPreOrder: _supportsPreOrder,
+      verificationDocumentStorageId: _documentStorageId,
+      registrationPaymentReference: _registrationPaymentRef,
     );
     if (ok && mounted) context.go('/restaurant');
   }
@@ -116,6 +242,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = ref.watch(authControllerProvider);
+    final isMerchant = _selectedType != 'customer';
 
     return Scaffold(
       appBar: AppBar(
@@ -147,38 +274,34 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Select your account type below. Business & restaurant accounts undergo administrator verification before appearing publicly.',
+                'Select your role below. Restaurant & food business accounts are verified by ChopPay Support before appearing publicly.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 16),
               _AccountTypeCard(
-                selected: _selectedType == 'customer',
+                selected: !isMerchant,
                 icon: Icons.person_outline_rounded,
-                title: 'Individual Customer',
-                subtitle: 'Discover food, chat with AI, order & pay table QR bills.',
+                title: 'Customer',
+                subtitle: 'Order food, chat with ChopPay AI & pay table QR bills.',
                 onTap: () => setState(() => _selectedType = 'customer'),
               ),
               const SizedBox(height: 10),
               _AccountTypeCard(
-                selected: _selectedType == 'restaurant_owner',
+                selected: isMerchant,
                 icon: Icons.storefront_outlined,
-                title: 'Individual Restaurant Owner',
-                subtitle: 'Operate a restaurant, manage menus, orders, staff & QR tables.',
-                onTap: () => setState(() => _selectedType = 'restaurant_owner'),
-              ),
-              const SizedBox(height: 10),
-              _AccountTypeCard(
-                selected: _selectedType == 'business',
-                icon: Icons.business_center_outlined,
-                title: 'Registered Company / Business',
-                subtitle: 'Register a legal food business with corporate verification.',
-                onTap: () => setState(() => _selectedType = 'business'),
+                title: 'Restaurant / Food Business',
+                subtitle:
+                    'Register your restaurant, kitchen, or food company to sell on ChopPay.',
+                onTap: () {
+                  setState(() => _selectedType = 'restaurant_owner');
+                  _loadRegistrationFee();
+                },
               ),
               const SizedBox(height: 22),
               TextFormField(
                 controller: _nameCtrl,
                 decoration: InputDecoration(
-                  labelText: _selectedType == 'customer'
+                  labelText: !isMerchant
                       ? 'Full Name'
                       : 'Owner / Representative Full Name',
                   prefixIcon: const Icon(Icons.badge_outlined),
@@ -195,7 +318,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   prefixIcon: Icon(Icons.phone_outlined),
                 ),
                 validator: (v) {
-                  if (_selectedType != 'customer' && (v == null || v.trim().length < 6)) {
+                  if (isMerchant && (v == null || v.trim().length < 6)) {
                     return 'Business contact phone is required';
                   }
                   return null;
@@ -215,41 +338,16 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   if (v != null) setState(() => _city = v);
                 },
               ),
-              if (_selectedType == 'business') ...[
+              if (isMerchant) ...[
                 const SizedBox(height: 20),
-                Text('Company Registration Details',
-                    style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _legalBusinessCtrl,
-                  decoration: const InputDecoration(labelText: 'Legal Business Name *'),
-                  validator: (v) => (v == null || v.trim().isEmpty)
-                      ? 'Legal business name is required'
-                      : null,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _tradingNameCtrl,
-                  decoration: const InputDecoration(labelText: 'Trading Name'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _regNumCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'CAC / Business Registration Number (Optional)',
-                  ),
-                ),
-              ],
-              if (_selectedType != 'customer') ...[
-                const SizedBox(height: 20),
-                Text('Restaurant Profile',
+                Text('Restaurant / Business Profile',
                     style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _restaurantNameCtrl,
-                  decoration: const InputDecoration(labelText: 'Restaurant Name *'),
+                  decoration: const InputDecoration(labelText: 'Restaurant / Business Name *'),
                   validator: (v) => (v == null || v.trim().length < 2)
-                      ? 'Restaurant name is required'
+                      ? 'Restaurant or business name is required'
                       : null,
                 ),
                 const SizedBox(height: 12),
@@ -263,7 +361,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 TextFormField(
                   controller: _restaurantDescCtrl,
                   maxLines: 3,
-                  decoration: const InputDecoration(labelText: 'Restaurant Description *'),
+                  decoration: const InputDecoration(labelText: 'Business Description *'),
                   validator: (v) =>
                       (v == null || v.trim().length < 8) ? 'Enter a brief description' : null,
                 ),
@@ -272,12 +370,207 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   controller: _addressCtrl,
                   decoration: const InputDecoration(labelText: 'Street Address & Landmark *'),
                   validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? 'Enter restaurant address' : null,
+                      (v == null || v.trim().isEmpty) ? 'Enter business address' : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _hoursCtrl,
                   decoration: const InputDecoration(labelText: 'Operating Hours *'),
+                ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  activeThumbColor: ChopPayColors.primaryGreen,
+                  title: const Text('Formally Registered Company? (Optional)'),
+                  subtitle: const Text('Add legal business name & CAC/OARG registration number'),
+                  value: _isRegisteredCompany,
+                  onChanged: (v) => setState(() => _isRegisteredCompany = v),
+                ),
+                if (_isRegisteredCompany) ...[
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: _legalBusinessCtrl,
+                    decoration: const InputDecoration(labelText: 'Legal Business Name *'),
+                    validator: (v) => (_isRegisteredCompany && (v == null || v.trim().isEmpty))
+                        ? 'Legal business name is required'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _tradingNameCtrl,
+                    decoration: const InputDecoration(labelText: 'Trading Name'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _regNumCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'CAC / OARG Business Registration Number',
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                // Business Verification Document Upload Card
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: _documentStorageId != null
+                        ? ChopPayColors.subtleSuccessGreen
+                        : ChopPayColors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _documentStorageId != null
+                          ? ChopPayColors.primaryGreen
+                          : ChopPayColors.border,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            _documentStorageId != null
+                                ? Icons.verified_rounded
+                                : Icons.upload_file_rounded,
+                            color: ChopPayColors.primaryGreen,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _documentStorageId != null
+                                  ? 'Business Document Uploaded'
+                                  : 'Upload Business Document / ID',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Upload a clear photo of your business registration certificate, license, or owner ID for ChopPay Support verification.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _uploadingDoc
+                                  ? null
+                                  : () => _pickAndUploadDocument(ImageSource.camera),
+                              icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                              label: Text(_uploadingDoc ? 'Uploading...' : 'Take Photo'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _uploadingDoc
+                                  ? null
+                                  : () => _pickAndUploadDocument(ImageSource.gallery),
+                              icon: const Icon(Icons.photo_library_outlined, size: 18),
+                              label: const Text('Gallery'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                // Live Business Registration Fee & Mobile Money Card
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: ChopPayColors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: ChopPayColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Business Registration Fee',
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          Text(
+                            _loadingFee
+                                ? 'Checking...'
+                                : (_regFeeMinor <= 0
+                                    ? 'Free (NLe 0.00)'
+                                    : AppConstants.formatMoney(_regFeeMinor)),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: ChopPayColors.primaryGreen,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_regFeeMinor > 0) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Pay your registration fee using Sierra Leone Mobile Money:',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<String>(
+                          initialValue: _paymentChannel,
+                          decoration: const InputDecoration(
+                            labelText: 'Mobile Money Channel',
+                            isDense: true,
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'orange_money',
+                              child: Text('Orange Money SL (m17)'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'afrimoney',
+                              child: Text('AfriMoney / Africell (m18)'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'q_money',
+                              child: Text('Q Money SL (m13)'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'monime_checkout',
+                              child: Text('Monime Hosted Checkout'),
+                            ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setState(() => _paymentChannel = v);
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            onPressed: _payingFee ? null : _initiateRegistrationFeePayment,
+                            icon: const Icon(Icons.payments_outlined, size: 18),
+                            label: Text(
+                              _payingFee
+                                  ? 'Starting Mobile Money Payment...'
+                                  : 'Pay ${AppConstants.formatMoney(_regFeeMinor)} via Mobile Money',
+                            ),
+                          ),
+                        ),
+                        if (_paymentInstruction != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            _paymentInstruction!,
+                            style: const TextStyle(
+                              color: ChopPayColors.primaryGreen,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 12),
                 SwitchListTile(

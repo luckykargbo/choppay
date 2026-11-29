@@ -188,6 +188,8 @@ export const completeRestaurantOnboarding = mutation({
     supportsDelivery: v.boolean(),
     supportsDineIn: v.boolean(),
     supportsPreOrder: v.boolean(),
+    verificationDocumentStorageId: v.optional(v.id("_storage")),
+    registrationPaymentReference: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const profile = await requireProfile(ctx);
@@ -226,6 +228,9 @@ export const completeRestaurantOnboarding = mutation({
 
     const baseSlug = slugify(args.restaurantName);
     const uniqueSlug = `${baseSlug}-${String(now).slice(-4)}`;
+    const verificationDocumentUrl = args.verificationDocumentStorageId
+      ? (await ctx.storage.getUrl(args.verificationDocumentStorageId)) ?? undefined
+      : undefined;
 
     const restaurantId = await ctx.db.insert("restaurants", {
       ownerProfileId: profile._id,
@@ -252,6 +257,9 @@ export const completeRestaurantOnboarding = mutation({
       averageRating: 0,
       reviewCount: 0,
       verificationStatus: "pending",
+      verificationDocumentStorageId: args.verificationDocumentStorageId,
+      verificationDocumentUrl,
+      registrationPaymentReference: args.registrationPaymentReference?.trim(),
       restaurantQrToken: generateOpaqueToken("choppay_rest"),
       createdAt: now,
       updatedAt: now,

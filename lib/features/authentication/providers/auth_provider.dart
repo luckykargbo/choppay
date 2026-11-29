@@ -200,6 +200,8 @@ class AuthController extends StateNotifier<AuthState> {
     required bool supportsDelivery,
     required bool supportsDineIn,
     required bool supportsPreOrder,
+    String? verificationDocumentStorageId,
+    String? registrationPaymentReference,
   }) async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {
@@ -222,6 +224,8 @@ class AuthController extends StateNotifier<AuthState> {
         supportsDelivery: supportsDelivery,
         supportsDineIn: supportsDineIn,
         supportsPreOrder: supportsPreOrder,
+        verificationDocumentStorageId: verificationDocumentStorageId,
+        registrationPaymentReference: registrationPaymentReference,
       );
 
       final profile = UserProfile.fromJson(

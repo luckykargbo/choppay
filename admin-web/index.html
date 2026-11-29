@@ -1103,6 +1103,10 @@
       ).join("");
 
       const recent = fin.recentPayments || [];
+      const refundBtn = (p) => (p.status === "succeeded" || p.status === "partially_refunded")
+        ? '<button class="btn danger" style="padding:6px 10px;font-size:12px;" onclick="refundPayment(\'' + esc(p._id) + '\', \'' + esc(p.transactionReference) + '\', ' + Number(p.amountMinor || 0) + ')">Refund</button>'
+        : '<span class="muted">—</span>';
+
       const recentDesktopRows = recent.map((p) =>
         '<tr>' +
           '<td><strong>' + esc(p.transactionReference) + '</strong><br/><span class="muted">' + new Date(p.createdAt).toLocaleString() + '</span></td>' +
@@ -1111,8 +1115,9 @@
           '<td>' + esc(String(p.paymentChannel || "").replace(/_/g, " ")) + '</td>' +
           '<td><strong>' + fmtNle(p.amountMinor) + '</strong></td>' +
           '<td>' + badge(p.status) + '</td>' +
+          '<td>' + refundBtn(p) + '</td>' +
         '</tr>'
-      ).join("") || '<tr><td colspan="6" class="empty">No payments recorded yet.</td></tr>';
+      ).join("") || '<tr><td colspan="7" class="empty">No payments recorded yet.</td></tr>';
 
       const recentMobileCards = recent.map((p) =>
         '<div class="m-card">' +
@@ -1126,6 +1131,7 @@
             '<div class="m-meta-item"><div class="m-meta-k">Payer</div><div class="m-meta-v">' + esc(p.customerName) + '</div></div>' +
             '<div class="m-meta-item"><div class="m-meta-k">Date</div><div class="m-meta-v">' + new Date(p.createdAt).toLocaleDateString() + '</div></div>' +
           '</div>' +
+          ((p.status === "succeeded" || p.status === "partially_refunded") ? '<div class="m-card-actions">' + refundBtn(p) + '</div>' : '') +
         '</div>'
       ).join("") || '<div class="empty">No payments recorded yet.</div>';
 
@@ -1161,7 +1167,7 @@
         '</div>' +
         '<div class="panel">' +
           '<div class="panel-head"><h3>Recent Payments &amp; Registration Fees (' + esc(recent.length) + ')</h3><span class="badge ok">Live Ledger</span></div>' +
-          '<div class="desktop-table-wrap"><table><thead><tr><th>Reference</th><th>Purpose</th><th>Business / Payer</th><th>Channel</th><th>Amount</th><th>Status</th></tr></thead><tbody>' + recentDesktopRows + '</tbody></table></div>' +
+          '<div class="desktop-table-wrap"><table><thead><tr><th>Reference</th><th>Purpose</th><th>Business / Payer</th><th>Channel</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead><tbody>' + recentDesktopRows + '</tbody></table></div>' +
           '<div class="mobile-card-list">' + recentMobileCards + '</div>' +
         '</div>' +
         '<div class="panel">' +
@@ -1180,6 +1186,25 @@
             '<button class="submit-btn" type="submit">Save Live Fee Settings</button>' +
           '</form>' +
         '</div>';
+    }
+
+    async function refundPayment(paymentId, ref, amountMinor) {
+      const reason = prompt(
+        "Refund " + fmtNle(amountMinor) + " for " + ref + "?\nEnter the reason for this refund:",
+        "Subscription / registration refund approved by Finance"
+      );
+      if (!reason || reason.trim().length < 3) return;
+      try {
+        const res = await api("/finance/refund", "POST", {
+          paymentId,
+          reason: reason.trim(),
+        });
+        await refreshCurrentTab(
+          "Refunded " + fmtNle(res.refund.refundAmountMinor) + " for " + res.refund.transactionReference + "."
+        );
+      } catch (err) {
+        showBanner(err.message, "");
+      }
     }
 
     async function handleSaveFinanceSettings(ev) {
@@ -1532,9 +1557,16 @@
       });
       const shown = filtered.slice(0, f.limit);
 
-      const userBtn = (u) => u.status === "active"
-        ? '<button class="btn danger" onclick="setUserStatus(\'' + esc(u._id) + '\', \'suspended\')">Suspend Account</button>'
-        : '<button class="btn primary" onclick="setUserStatus(\'' + esc(u._id) + '\', \'active\')">Reactivate Account</button>';
+      const isSuper = currentAdmin && currentAdmin.role === "super_admin";
+      const userBtn = (u) => {
+        const statusBtn = u.status === "active"
+          ? '<button class="btn danger" onclick="setUserStatus(\'' + esc(u._id) + '\', \'suspended\')">Ban / Suspend</button>'
+          : '<button class="btn primary" onclick="setUserStatus(\'' + esc(u._id) + '\', \'active\')">Unban / Reactivate</button>';
+        const delBtn = isSuper
+          ? ' <button class="btn" style="border-color:#d93025;color:#b42318;" onclick="deleteUserAccount(\'' + esc(u._id) + '\', \'' + esc(u.fullName || "") + '\', \'' + esc(u.email || "") + '\')">Delete Account</button>'
+          : '';
+        return '<div class="btn-row">' + statusBtn + delBtn + '</div>';
+      };
 
       const cards = shown.map((u) =>
         '<div class="m-card">' +
@@ -1582,10 +1614,27 @@
     }
 
     async function setUserStatus(profileId, status) {
-      const reason = prompt("Reason for setting user to " + status + ":", "Administrator review") || undefined;
+      const label = status === "suspended" ? "BAN / SUSPEND" : "UNBAN / REACTIVATE";
+      const reason = prompt("Reason to " + label + " this account:", "Administrator review");
+      if (reason === null) return;
       try {
-        await api("/users/status", "POST", { profileId, status, reason });
+        await api("/users/status", "POST", { profileId, status, reason: reason || undefined });
         await refreshCurrentTab("User account updated to " + status.toUpperCase() + ".");
+      } catch (err) {
+        showBanner(err.message, "");
+      }
+    }
+
+    async function deleteUserAccount(profileId, fullName, email) {
+      if (!confirm("Permanently DELETE " + (fullName || email) + " (" + email + ")?\n\nThis removes their profile and restaurant setup so they can sign in and register again from scratch. Financial ledger records remain preserved.")) {
+        return;
+      }
+      const reason = prompt("Optional reason for deleting this account:", "Reset account so user can re-register") || undefined;
+      try {
+        const res = await api("/users/delete", "POST", { profileId, reason });
+        await refreshCurrentTab(
+          "Deleted account " + (res.result.email || fullName) + ". The user can now sign in and create a fresh account."
+        );
       } catch (err) {
         showBanner(err.message, "");
       }

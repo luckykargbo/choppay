@@ -1142,3 +1142,280 @@ export const updateFinanceSettingsInternal = internalMutation({
     };
   },
 });
+
+/**
+ * Refunds any succeeded payment (including Business Registration / Subscription fees,
+ * food orders, or table QR bills) from the Finance & Treasury or Super Admin dashboard.
+ */
+export const refundWebAdminPaymentInternal = internalMutation({
+  args: {
+    paymentId: v.id("payments"),
+    reason: v.string(),
+    adminUsername: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const payment = await ctx.db.get(args.paymentId);
+    if (!payment) {
+      throw new ConvexError("NOT_FOUND: Payment record not found.");
+    }
+    if (
+      payment.status !== "succeeded" &&
+      payment.status !== "partially_refunded"
+    ) {
+      throw new ConvexError(
+        `INVALID_STATE: Only succeeded payments can be refunded (current status: ${payment.status}).`
+      );
+    }
+    const cleanReason = args.reason.trim();
+    if (cleanReason.length < 3) {
+      throw new ConvexError("VALIDATION_ERROR: Please enter a refund reason.");
+    }
+
+    const now = Date.now();
+    const alreadyRefunded = payment.refundedAmountMinor ?? 0;
+    const refundAmountMinor = Math.max(0, payment.amountMinor - alreadyRefunded);
+    if (refundAmountMinor <= 0) {
+      throw new ConvexError("INVALID_STATE: Payment is already fully refunded.");
+    }
+
+    const refundId = await ctx.db.insert("refunds", {
+      paymentId: payment._id,
+      orderId: payment.orderId,
+      requestedByProfileId: payment.customerProfileId,
+      amountMinor: refundAmountMinor,
+      currencyCode: payment.currencyCode,
+      reason: `[Web Admin ${args.adminUsername}] ${cleanReason}`,
+      status: "succeeded",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await ctx.db.patch(payment._id, {
+      refundedAmountMinor: payment.amountMinor,
+      status: "refunded",
+      updatedAt: now,
+    });
+
+    const txn = await ctx.db
+      .query("transactions")
+      .withIndex("by_payment", (q) => q.eq("paymentId", payment._id))
+      .unique();
+    if (txn) {
+      await ctx.db.patch(txn._id, {
+        refundedAmountMinor: payment.amountMinor,
+        status: "refunded",
+        updatedAt: now,
+      });
+    }
+
+    if (payment.orderId) {
+      await ctx.db.patch(payment.orderId, {
+        paymentStatus: "refunded",
+        escrowStatus: "refunded",
+        updatedAt: now,
+      });
+      const escrow = await ctx.db
+        .query("escrow_holds")
+        .withIndex("by_order", (q) => q.eq("orderId", payment.orderId!))
+        .unique();
+      if (
+        escrow &&
+        (escrow.status === "held" ||
+          escrow.status === "delivery_proof_submitted" ||
+          escrow.status === "disputed")
+      ) {
+        await ctx.db.patch(escrow._id, {
+          status: "refunded",
+          customerRefundedMinor: refundAmountMinor,
+          resolutionNotes: `[Web Admin ${args.adminUsername}] ${cleanReason}`,
+          updatedAt: now,
+        });
+        if (payment.restaurantId) {
+          const wallet = await ctx.db
+            .query("merchant_wallets")
+            .withIndex("by_restaurant", (q) =>
+              q.eq("restaurantId", payment.restaurantId!)
+            )
+            .unique();
+          if (wallet) {
+            await ctx.db.patch(wallet._id, {
+              heldEscrowMinor: Math.max(
+                0,
+                wallet.heldEscrowMinor - escrow.merchantNetMinor
+              ),
+              updatedAt: now,
+            });
+          }
+        }
+      }
+    }
+
+    const customer = await ctx.db.get(payment.customerProfileId);
+    if (customer) {
+      await ctx.db.insert("notifications", {
+        profileId: customer._id,
+        type: "payment",
+        title: "Refund Issued by ChopPay",
+        body: `Your payment ${payment.transactionReference} of NLe ${(refundAmountMinor / 100).toFixed(2)} has been refunded. Reason: ${cleanReason}`,
+        relatedId: refundId,
+        isRead: false,
+        createdAt: now,
+      });
+      if (customer.email) {
+        await ctx.scheduler.runAfter(0, internal.emailOutbox.enqueueEmail, {
+          dedupeKey: `admin_refund_${refundId}`,
+          toEmail: customer.email,
+          templateType: "refund_issued",
+          subject: `ChopPay Refund Confirmation — ${payment.transactionReference}`,
+          textBody: `Your payment of NLe ${(refundAmountMinor / 100).toFixed(2)} (Ref: ${payment.transactionReference}) has been refunded by ChopPay Finance. Reason: ${cleanReason}`,
+          htmlBody: `<h2>ChopPay Refund Confirmation</h2><p><strong>Reference:</strong> ${payment.transactionReference}</p><p><strong>Refunded Amount:</strong> NLe ${(refundAmountMinor / 100).toFixed(2)}</p><p><strong>Reason:</strong> ${cleanReason}</p>`,
+        });
+      }
+    }
+
+    await ctx.db.insert("audit_logs", {
+      actorProfileId: payment.customerProfileId,
+      action: "web_admin.payment_refunded",
+      entityType: "payments",
+      entityId: String(payment._id),
+      metadataJson: JSON.stringify({
+        adminUsername: args.adminUsername,
+        transactionReference: payment.transactionReference,
+        refundId,
+        refundAmountMinor,
+        reason: cleanReason,
+      }),
+      createdAt: now,
+    });
+
+    if (!payment.isSimulated && payment.customerPhoneNumber) {
+      await ctx.scheduler.runAfter(0, internal.payments.dispatchMonimeRefundPayout, {
+        refundId,
+        paymentId: payment._id,
+        refundAmountMinor,
+      });
+    }
+
+    return {
+      refundId,
+      paymentId: payment._id,
+      transactionReference: payment.transactionReference,
+      refundAmountMinor,
+      status: "refunded",
+    };
+  },
+});
+
+/**
+ * Permanently deletes a mobile user profile and their onboarding/merchant setup
+ * so the user can sign in again and re-register cleanly from scratch.
+ * Immutable financial ledger records (`payments`, `transactions`, `audit_logs`)
+ * are preserved for accounting compliance.
+ */
+export const deleteWebAdminUserInternal = internalMutation({
+  args: {
+    profileId: v.id("profiles"),
+    reason: v.optional(v.string()),
+    adminUsername: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const profile = await ctx.db.get(args.profileId);
+    if (!profile) {
+      throw new ConvexError("NOT_FOUND: Mobile user profile not found.");
+    }
+    if (profile.accountType === "admin") {
+      throw new ConvexError(
+        "FORBIDDEN: Administrator profiles cannot be deleted here."
+      );
+    }
+
+    // 1. Delete staff links
+    const staffLinks = await ctx.db
+      .query("restaurant_staff")
+      .withIndex("by_profile", (q) => q.eq("profileId", profile._id))
+      .collect();
+    for (const s of staffLinks) {
+      await ctx.db.delete(s._id);
+    }
+
+    // 2. Delete owned restaurants & their nested setup records
+    const ownedRestaurants = await ctx.db
+      .query("restaurants")
+      .withIndex("by_owner", (q) => q.eq("ownerProfileId", profile._id))
+      .collect();
+    for (const r of ownedRestaurants) {
+      const [locs, tables, rStaff, foodCats, items, addons] = await Promise.all([
+        ctx.db.query("restaurant_locations").withIndex("by_restaurant", (q) => q.eq("restaurantId", r._id)).collect(),
+        ctx.db.query("restaurant_tables").withIndex("by_restaurant", (q) => q.eq("restaurantId", r._id)).collect(),
+        ctx.db.query("restaurant_staff").withIndex("by_restaurant", (q) => q.eq("restaurantId", r._id)).collect(),
+        ctx.db.query("food_categories").withIndex("by_restaurant", (q) => q.eq("restaurantId", r._id)).collect(),
+        ctx.db.query("food_items").withIndex("by_restaurant", (q) => q.eq("restaurantId", r._id)).collect(),
+        ctx.db.query("food_addons").withIndex("by_restaurant", (q) => q.eq("restaurantId", r._id)).collect(),
+      ]);
+      for (const x of [...locs, ...tables, ...rStaff, ...foodCats, ...items, ...addons]) {
+        await ctx.db.delete(x._id);
+      }
+      await ctx.db.delete(r._id);
+    }
+
+    // 3. Delete owned businesses
+    const ownedBusinesses = await ctx.db
+      .query("businesses")
+      .withIndex("by_owner", (q) => q.eq("ownerProfileId", profile._id))
+      .collect();
+    for (const b of ownedBusinesses) {
+      await ctx.db.delete(b._id);
+    }
+
+    // 4. Delete personal app state (carts, favourites, notifications, AI chats)
+    const [carts, favs, notifs, aiSessions] = await Promise.all([
+      ctx.db.query("carts").withIndex("by_customer", (q) => q.eq("customerProfileId", profile._id)).collect(),
+      ctx.db.query("favourites").withIndex("by_customer", (q) => q.eq("customerProfileId", profile._id)).collect(),
+      ctx.db.query("notifications").withIndex("by_profile", (q) => q.eq("profileId", profile._id)).collect(),
+      ctx.db.query("ai_chat_sessions").withIndex("by_profile", (q) => q.eq("profileId", profile._id)).collect(),
+    ]);
+    for (const c of carts) {
+      const cItems = await ctx.db
+        .query("cart_items")
+        .withIndex("by_cart", (q) => q.eq("cartId", c._id))
+        .collect();
+      for (const ci of cItems) await ctx.db.delete(ci._id);
+      await ctx.db.delete(c._id);
+    }
+    for (const f of favs) await ctx.db.delete(f._id);
+    for (const n of notifs) await ctx.db.delete(n._id);
+    for (const sess of aiSessions) {
+      const msgs = await ctx.db
+        .query("ai_chat_messages")
+        .withIndex("by_session", (q) => q.eq("sessionId", sess._id))
+        .collect();
+      for (const m of msgs) await ctx.db.delete(m._id);
+      await ctx.db.delete(sess._id);
+    }
+
+    // 5. Delete the profile itself so user can sign in & re-register fresh
+    await ctx.db.delete(profile._id);
+
+    await ctx.db.insert("audit_logs", {
+      actorProfileId: undefined,
+      action: "web_admin.user_deleted",
+      entityType: "profiles",
+      entityId: String(profile._id),
+      metadataJson: JSON.stringify({
+        adminUsername: args.adminUsername,
+        deletedEmail: profile.email,
+        deletedName: profile.fullName,
+        deletedRestaurantsCount: ownedRestaurants.length,
+        reason: args.reason?.trim() || "Account reset / removed by Super Admin",
+      }),
+      createdAt: Date.now(),
+    });
+
+    return {
+      deleted: true,
+      email: profile.email,
+      fullName: profile.fullName,
+      deletedRestaurantsCount: ownedRestaurants.length,
+    };
+  },
+});

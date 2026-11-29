@@ -693,6 +693,82 @@ http.route({
 });
 
 http.route({
+  path: "/admin/api/finance/refund",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "support_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Finance or Super Admin role required." }, 403);
+    }
+    try {
+      const body = (await request.json()) as {
+        paymentId?: Id<"payments">;
+        reason?: string;
+      };
+      if (!body.paymentId || !body.reason || body.reason.trim().length < 3) {
+        return jsonResponse(
+          { error: "paymentId and a refund reason (3+ chars) are required." },
+          400
+        );
+      }
+      const result = await ctx.runMutation(
+        internal.adminWebAuth.refundWebAdminPaymentInternal,
+        {
+          paymentId: body.paymentId,
+          reason: body.reason.trim(),
+          adminUsername: session.username,
+        }
+      );
+      return jsonResponse({ ok: true, refund: result });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Could not process refund." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
+  path: "/admin/api/users/delete",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role !== "super_admin") {
+      return jsonResponse(
+        { error: "FORBIDDEN: Super Admin privileges required to delete accounts." },
+        403
+      );
+    }
+    try {
+      const body = (await request.json()) as {
+        profileId?: Id<"profiles">;
+        reason?: string;
+      };
+      if (!body.profileId) {
+        return jsonResponse({ error: "profileId is required." }, 400);
+      }
+      const result = await ctx.runMutation(
+        internal.adminWebAuth.deleteWebAdminUserInternal,
+        {
+          profileId: body.profileId,
+          reason: body.reason,
+          adminUsername: session.username,
+        }
+      );
+      return jsonResponse({ ok: true, result });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Could not delete user account." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
   path: "/admin/api/demo/clear",
   method: "POST",
   handler: httpAction(async (ctx, request) => {

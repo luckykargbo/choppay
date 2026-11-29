@@ -712,18 +712,113 @@ http.route({
           400
         );
       }
-      const result = await ctx.runMutation(
+      const result = (await ctx.runMutation(
         internal.adminWebAuth.refundWebAdminPaymentInternal,
         {
           paymentId: body.paymentId,
           reason: body.reason.trim(),
           adminUsername: session.username,
         }
-      );
-      return jsonResponse({ ok: true, refund: result });
+      )) as {
+        refundId: Id<"refunds">;
+        paymentId: Id<"payments">;
+        transactionReference: string;
+        refundAmountMinor: number;
+        currencyCode: string;
+        isSimulated: boolean;
+        reason: string;
+        status: string;
+      };
+      let payout: {
+        dispatched: boolean;
+        status: string;
+        payoutId?: string;
+        message: string;
+      } = {
+        dispatched: false,
+        status: "simulated",
+        message: "Simulated refund recorded.",
+      };
+      if (!result.isSimulated) {
+        payout = (await ctx.runAction(
+          internal.payments.dispatchMonimeRefundPayout,
+          {
+            refundId: result.refundId,
+            paymentId: result.paymentId,
+            amountMinor: result.refundAmountMinor,
+            currencyCode: result.currencyCode,
+            reason: result.reason,
+          }
+        )) as {
+          dispatched: boolean;
+          status: string;
+          payoutId?: string;
+          message: string;
+        };
+      }
+      return jsonResponse({ ok: true, refund: result, payout });
     } catch (err) {
       return jsonResponse(
         { error: err instanceof Error ? err.message : "Could not process refund." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
+  path: "/admin/api/finance/retry-refund-payout",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "support_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Finance or Super Admin role required." }, 403);
+    }
+    try {
+      const body = (await request.json()) as { refundId?: Id<"refunds"> };
+      if (!body.refundId) {
+        return jsonResponse({ error: "refundId is required." }, 400);
+      }
+      const refund = (await ctx.runQuery(
+        internal.adminWebAuth.getRefundByIdInternal,
+        { refundId: body.refundId }
+      )) as {
+        _id: Id<"refunds">;
+        paymentId: Id<"payments">;
+        amountMinor: number;
+        currencyCode: string;
+        reason: string;
+        providerRefundId?: string;
+      } | null;
+      if (!refund) {
+        return jsonResponse({ error: "Refund record not found." }, 404);
+      }
+      if (refund.providerRefundId) {
+        return jsonResponse({
+          ok: true,
+          payout: {
+            dispatched: true,
+            status: "succeeded",
+            payoutId: refund.providerRefundId,
+            message: `Already dispatched via Monime Payout ${refund.providerRefundId}.`,
+          },
+        });
+      }
+      const payout = await ctx.runAction(
+        internal.payments.dispatchMonimeRefundPayout,
+        {
+          refundId: refund._id,
+          paymentId: refund.paymentId,
+          amountMinor: refund.amountMinor,
+          currencyCode: refund.currencyCode,
+          reason: refund.reason,
+        }
+      );
+      return jsonResponse({ ok: true, payout });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Could not dispatch Monime payout." },
         400
       );
     }

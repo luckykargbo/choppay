@@ -1103,9 +1103,18 @@
       ).join("");
 
       const recent = fin.recentPayments || [];
-      const refundBtn = (p) => (p.status === "succeeded" || p.status === "partially_refunded")
-        ? '<button class="btn danger" style="padding:6px 10px;font-size:12px;" onclick="refundPayment(\'' + esc(p._id) + '\', \'' + esc(p.transactionReference) + '\', ' + Number(p.amountMinor || 0) + ')">Refund</button>'
-        : '<span class="muted">—</span>';
+      const refundBtn = (p) => {
+        if (p.status === "succeeded" || p.status === "partially_refunded") {
+          return '<button class="btn danger" style="padding:6px 10px;font-size:12px;" onclick="refundPayment(\'' + esc(p._id) + '\', \'' + esc(p.transactionReference) + '\', ' + Number(p.amountMinor || 0) + ')">Refund</button>';
+        }
+        if (p.status === "refunded" && p.refundId && !p.providerRefundId) {
+          return '<button class="btn primary" style="padding:6px 10px;font-size:12px;" onclick="retryRefundPayout(\'' + esc(p.refundId) + '\', \'' + esc(p.transactionReference) + '\')">Send Monime Payout</button>';
+        }
+        if (p.status === "refunded" && p.providerRefundId) {
+          return '<span class="badge ok">Payout Sent</span>';
+        }
+        return '<span class="muted">—</span>';
+      };
 
       const recentDesktopRows = recent.map((p) =>
         '<tr>' +
@@ -1131,7 +1140,7 @@
             '<div class="m-meta-item"><div class="m-meta-k">Payer</div><div class="m-meta-v">' + esc(p.customerName) + '</div></div>' +
             '<div class="m-meta-item"><div class="m-meta-k">Date</div><div class="m-meta-v">' + new Date(p.createdAt).toLocaleDateString() + '</div></div>' +
           '</div>' +
-          ((p.status === "succeeded" || p.status === "partially_refunded") ? '<div class="m-card-actions">' + refundBtn(p) + '</div>' : '') +
+          (((p.status === "succeeded" || p.status === "partially_refunded") || (p.status === "refunded" && p.refundId && !p.providerRefundId)) ? '<div class="m-card-actions">' + refundBtn(p) + '</div>' : '') +
         '</div>'
       ).join("") || '<div class="empty">No payments recorded yet.</div>';
 
@@ -1199,9 +1208,31 @@
           paymentId,
           reason: reason.trim(),
         });
-        await refreshCurrentTab(
-          "Refunded " + fmtNle(res.refund.refundAmountMinor) + " for " + res.refund.transactionReference + "."
-        );
+        const pMsg = (res.payout && res.payout.message) ? (" " + res.payout.message) : "";
+        if (res.payout && res.payout.dispatched) {
+          await refreshCurrentTab(
+            "Refunded " + fmtNle(res.refund.refundAmountMinor) + " for " + res.refund.transactionReference + "." + pMsg
+          );
+        } else {
+          await refreshCurrentTab("");
+          showBanner(
+            "Refund recorded in ledger for " + res.refund.transactionReference + ", but Monime Payout was not sent yet:" + pMsg,
+            ""
+          );
+        }
+      } catch (err) {
+        showBanner(err.message, "");
+      }
+    }
+
+    async function retryRefundPayout(refundId, ref) {
+      try {
+        const res = await api("/finance/retry-refund-payout", "POST", { refundId });
+        if (res.payout && res.payout.dispatched) {
+          await refreshCurrentTab(res.payout.message || ("Monime Payout dispatched for " + ref + "."));
+        } else {
+          showBanner((res.payout && res.payout.message) || "Monime Payout could not be dispatched yet.", "");
+        }
       } catch (err) {
         showBanner(err.message, "");
       }

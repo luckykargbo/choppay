@@ -1457,26 +1457,62 @@ export const dispatchMonimeRefundPayout = internalAction({
     currencyCode: v.string(),
     reason: v.string(),
   },
-  handler: async (ctx, args): Promise<{ dispatched: boolean; status: string }> => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<{
+    dispatched: boolean;
+    status: string;
+    payoutId?: string;
+    message: string;
+  }> => {
     const monimeToken = getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN);
     const monimeSpaceId = getConfiguredEnv(process.env.MONIME_SPACE_ID);
     const financialAccountId = getConfiguredEnv(
       process.env.MONIME_FINANCIAL_ACCOUNT_ID
     );
-    if (!monimeToken || !monimeSpaceId || !financialAccountId) {
-      return { dispatched: false, status: "pending_manual_reconciliation" };
+    if (!monimeToken || !monimeSpaceId) {
+      return {
+        dispatched: false,
+        status: "pending",
+        message: "Monime API credentials are not configured.",
+      };
+    }
+    if (!financialAccountId) {
+      return {
+        dispatched: false,
+        status: "pending",
+        message:
+          "Ledger marked refunded, but automatic Monime payout requires MONIME_FINANCIAL_ACCOUNT_ID to be set on Convex Cloud (and payout.payouts:create enabled on your Monime API token).",
+      };
     }
 
-    const payment = await ctx.runQuery(internal.payments.getPaymentByIdInternal, {
+    const payment = (await ctx.runQuery(internal.payments.getPaymentByIdInternal, {
       paymentId: args.paymentId,
-    });
-    if (
-      !payment ||
-      !payment.customerPhoneNumber ||
-      !payment.monimeProviderId
-    ) {
-      return { dispatched: false, status: "pending_manual_reconciliation" };
+    })) as {
+      _id: Id<"payments">;
+      transactionReference: string;
+      customerPhoneNumber?: string;
+      monimeProviderId?: string;
+      paymentChannel?: string;
+    } | null;
+    if (!payment || !payment.customerPhoneNumber) {
+      return {
+        dispatched: false,
+        status: "pending",
+        message:
+          "Customer mobile money phone number is missing on this payment; disburse manually from Monime Dashboard.",
+      };
     }
+
+    const providerId =
+      payment.monimeProviderId ??
+      (payment.paymentChannel === "afrimoney"
+        ? "m18"
+        : payment.paymentChannel === "q_money"
+          ? "m13"
+          : "m17");
+    const normalizedPhone = normalizeSierraLeonePhone(payment.customerPhoneNumber);
 
     const response = await fetch("https://api.monime.io/v1/payouts", {
       method: "POST",
@@ -1496,8 +1532,8 @@ export const dispatchMonimeRefundPayout = internalAction({
         },
         destination: {
           type: "momo",
-          providerId: payment.monimeProviderId,
-          accountNumber: payment.customerPhoneNumber,
+          providerId,
+          accountNumber: normalizedPhone,
         },
         metadata: {
           refundId: args.refundId,
@@ -1508,11 +1544,16 @@ export const dispatchMonimeRefundPayout = internalAction({
     });
 
     if (!response.ok) {
+      const detail = extractMonimeErrorMessage(await response.text());
       await ctx.runMutation(internal.payments.markRefundPayoutResult, {
         refundId: args.refundId,
         status: "failed",
       });
-      return { dispatched: false, status: "failed" };
+      return {
+        dispatched: false,
+        status: "failed",
+        message: `Monime Payout API returned HTTP ${response.status}${detail ? ` — ${detail}` : ""}.`,
+      };
     }
 
     const body = (await response.json()) as {
@@ -1533,7 +1574,12 @@ export const dispatchMonimeRefundPayout = internalAction({
       status: mappedStatus,
       providerRefundId: payoutId,
     });
-    return { dispatched: true, status: mappedStatus };
+    return {
+      dispatched: true,
+      status: mappedStatus,
+      payoutId,
+      message: `Monime Payout ${payoutId ?? ""} dispatched to ${normalizedPhone} (${mappedStatus}).`,
+    };
   },
 });
 

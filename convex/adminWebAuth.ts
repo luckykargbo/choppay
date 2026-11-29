@@ -1018,6 +1018,14 @@ export const getFinanceAnalyticsInternal = internalQuery({
         const restaurant = p.restaurantId
           ? await ctx.db.get(p.restaurantId)
           : null;
+        const refundRow =
+          p.status === "refunded" || p.status === "partially_refunded"
+            ? await ctx.db
+                .query("refunds")
+                .withIndex("by_payment", (q) => q.eq("paymentId", p._id))
+                .order("desc")
+                .first()
+            : null;
         const isReg = p.transactionReference.startsWith("REG-");
         return {
           _id: p._id,
@@ -1028,6 +1036,9 @@ export const getFinanceAnalyticsInternal = internalQuery({
           amountMinor: p.amountMinor,
           currencyCode: p.currencyCode,
           status: p.status,
+          refundId: refundRow?._id,
+          refundStatus: refundRow?.status,
+          providerRefundId: refundRow?.providerRefundId,
           customerName: customer?.fullName ?? customer?.email ?? "User",
           restaurantName: restaurant?.name ?? (isReg ? p.paymentMethodLabel.replace(/^Business Registration — /, "") : "ChopPay"),
           createdAt: p.createdAt,
@@ -1185,7 +1196,7 @@ export const refundWebAdminPaymentInternal = internalMutation({
       amountMinor: refundAmountMinor,
       currencyCode: payment.currencyCode,
       reason: `[Web Admin ${args.adminUsername}] ${cleanReason}`,
-      status: "succeeded",
+      status: payment.isSimulated ? "succeeded" : "pending",
       createdAt: now,
       updatedAt: now,
     });
@@ -1288,23 +1299,23 @@ export const refundWebAdminPaymentInternal = internalMutation({
       createdAt: now,
     });
 
-    if (!payment.isSimulated && payment.customerPhoneNumber) {
-      await ctx.scheduler.runAfter(0, internal.payments.dispatchMonimeRefundPayout, {
-        refundId,
-        paymentId: payment._id,
-        amountMinor: refundAmountMinor,
-        currencyCode: payment.currencyCode,
-        reason: cleanReason,
-      });
-    }
-
     return {
       refundId,
       paymentId: payment._id,
       transactionReference: payment.transactionReference,
       refundAmountMinor,
+      currencyCode: payment.currencyCode,
+      isSimulated: payment.isSimulated,
+      reason: cleanReason,
       status: "refunded",
     };
+  },
+});
+
+export const getRefundByIdInternal = internalQuery({
+  args: { refundId: v.id("refunds") },
+  handler: async (ctx, args) => {
+    return await ctx.db.get(args.refundId);
   },
 });
 

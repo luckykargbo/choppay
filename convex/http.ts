@@ -864,6 +864,47 @@ http.route({
 });
 
 http.route({
+  path: "/admin/api/restaurants/delivery-fee",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "finance_admin") {
+      return jsonResponse(
+        { error: "FORBIDDEN: Super Admin or Support Admin role required." },
+        403
+      );
+    }
+    try {
+      const body = (await request.json()) as {
+        restaurantId?: Id<"restaurants">;
+        deliveryFeeMinor?: number;
+      };
+      if (!body.restaurantId || typeof body.deliveryFeeMinor !== "number") {
+        return jsonResponse(
+          { error: "restaurantId and deliveryFeeMinor (number) are required." },
+          400
+        );
+      }
+      const res = await ctx.runMutation(
+        internal.adminWebAuth.updateWebAdminRestaurantDeliveryFeeInternal,
+        {
+          restaurantId: body.restaurantId,
+          deliveryFeeMinor: body.deliveryFeeMinor,
+          adminUsername: session.username,
+        }
+      );
+      return jsonResponse({ ok: true, result: res });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Could not update delivery fee." },
+        400
+      );
+    }
+  }),
+});
+
+http.route({
   path: "/admin/api/demo/clear",
   method: "POST",
   handler: httpAction(async (ctx, request) => {

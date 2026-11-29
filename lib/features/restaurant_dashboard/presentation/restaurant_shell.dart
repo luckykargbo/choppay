@@ -1619,6 +1619,83 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
                             if (mounted) setState(() {});
                           },
                         ),
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Delivery Charge'),
+                          subtitle: Text(
+                            r.deliveryFeeMinor <= 0
+                                ? 'Free Delivery (NLe 0.00)'
+                                : 'NLe ${(r.deliveryFeeMinor / 100).toStringAsFixed(2)} per delivery order',
+                          ),
+                          trailing: OutlinedButton.icon(
+                            onPressed: () async {
+                              final feeCtrl = TextEditingController(
+                                text: (r.deliveryFeeMinor / 100).toStringAsFixed(2),
+                              );
+                              final saved = await showDialog<int>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text('Set Delivery Charge'),
+                                  content: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Enter the delivery fee customers pay when ordering delivery (enter 0 for Free Delivery).',
+                                      ),
+                                      const SizedBox(height: 12),
+                                      TextField(
+                                        controller: feeCtrl,
+                                        keyboardType: const TextInputType.numberWithOptions(
+                                          decimal: true,
+                                        ),
+                                        decoration: const InputDecoration(
+                                          labelText: 'Delivery Fee (NLe)',
+                                          prefixText: 'NLe ',
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(ctx),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    ElevatedButton(
+                                      onPressed: () {
+                                        final parsed = double.tryParse(
+                                          feeCtrl.text.trim(),
+                                        );
+                                        if (parsed == null || parsed < 0) return;
+                                        Navigator.pop(ctx, (parsed * 100).round());
+                                      },
+                                      child: const Text('Save Fee'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (saved == null) return;
+                              await repo.updateRestaurantSettings(
+                                restaurantId: widget.restaurantId,
+                                deliveryFeeMinor: saved,
+                              );
+                              if (mounted) {
+                                setState(() {});
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      saved <= 0
+                                          ? 'Delivery set to Free (NLe 0.00)!'
+                                          : 'Delivery charge updated to NLe ${(saved / 100).toStringAsFixed(2)}!',
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.edit_outlined, size: 16),
+                            label: const Text('Edit'),
+                          ),
+                        ),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
                           activeThumbColor: ChopPayColors.primaryGreen,

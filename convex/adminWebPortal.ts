@@ -1368,6 +1368,7 @@ export function renderChopPayAdminPortalHtml(): string {
       };
 
       const actionButtons = (r) =>
+        '<button class="btn" onclick="editRestaurantDeliveryFee(\\'' + esc(r._id) + '\\', \\'' + esc(r.name) + '\\', ' + Number(r.deliveryFeeMinor || 0) + ')">Delivery Fee (' + (Number(r.deliveryFeeMinor || 0) <= 0 ? 'Free' : fmtNle(r.deliveryFeeMinor)) + ')</button>' +
         (r.verificationDocumentUrl
           ? '<a class="btn" href="' + esc(r.verificationDocumentUrl) + '" target="_blank" rel="noopener noreferrer">View Document</a>'
           : '') +
@@ -1426,6 +1427,30 @@ export function renderChopPayAdminPortalHtml(): string {
             ? '<div class="load-more-wrap"><button class="btn" onclick="loadMore(\\'restaurants\\')">Load More (' + shown.length + ' of ' + filtered.length + ')</button></div>'
             : '') +
         '</div>';
+    }
+
+    async function editRestaurantDeliveryFee(restaurantId, name, currentMinor) {
+      const currentNle = ((Number(currentMinor || 0)) / 100).toFixed(2);
+      const raw = prompt(
+        "Set delivery charge (in NLe) for " + name + ":\\n(Enter 0 for Free Delivery)",
+        currentNle
+      );
+      if (raw === null) return;
+      const val = parseFloat(raw.trim());
+      if (Number.isNaN(val) || val < 0) {
+        showBanner("Enter a valid delivery charge in NLe (0 or higher).", "");
+        return;
+      }
+      try {
+        const res = await api("/restaurants/delivery-fee", "POST", {
+          restaurantId,
+          deliveryFeeMinor: Math.round(val * 100),
+        });
+        const feeLabel = res.result.deliveryFeeMinor <= 0 ? "Free (NLe 0.00)" : fmtNle(res.result.deliveryFeeMinor);
+        await refreshCurrentTab("Updated delivery charge for " + res.result.restaurantName + " to " + feeLabel + ".");
+      } catch (err) {
+        showBanner(err.message, "");
+      }
     }
 
     async function reviewRestaurant(restaurantId, decision) {

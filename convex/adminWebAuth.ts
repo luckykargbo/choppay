@@ -1432,3 +1432,50 @@ export const deleteWebAdminUserInternal = internalMutation({
     };
   },
 });
+
+/**
+ * Allows Super Admin or Support Admin to adjust any restaurant's delivery charge
+ * (in minor units, e.g. 0 for Free Delivery, 2500 for NLe 25.00).
+ */
+export const updateWebAdminRestaurantDeliveryFeeInternal = internalMutation({
+  args: {
+    restaurantId: v.id("restaurants"),
+    deliveryFeeMinor: v.number(),
+    adminUsername: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const cleanFee = Math.round(args.deliveryFeeMinor);
+    if (!Number.isFinite(cleanFee) || cleanFee < 0 || cleanFee > 10_000_000) {
+      throw new ConvexError(
+        "VALIDATION_ERROR: Delivery fee must be between NLe 0 and NLe 100,000."
+      );
+    }
+    const restaurant = await ctx.db.get(args.restaurantId);
+    if (!restaurant) {
+      throw new ConvexError("NOT_FOUND: Restaurant not found.");
+    }
+    const now = Date.now();
+    await ctx.db.patch(restaurant._id, {
+      deliveryFeeMinor: cleanFee,
+      updatedAt: now,
+    });
+    await ctx.db.insert("audit_logs", {
+      actorProfileId: restaurant.ownerProfileId,
+      action: "web_admin.restaurant_delivery_fee_updated",
+      entityType: "restaurants",
+      entityId: String(restaurant._id),
+      metadataJson: JSON.stringify({
+        adminUsername: args.adminUsername,
+        restaurantName: restaurant.name,
+        previousFeeMinor: restaurant.deliveryFeeMinor,
+        newFeeMinor: cleanFee,
+      }),
+      createdAt: now,
+    });
+    return {
+      restaurantId: restaurant._id,
+      restaurantName: restaurant.name,
+      deliveryFeeMinor: cleanFee,
+    };
+  },
+});

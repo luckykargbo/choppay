@@ -1522,7 +1522,7 @@ export const dispatchMonimeRefundPayout = internalAction({
       headers: {
         Authorization: `Bearer ${monimeToken}`,
         "Monime-Space-Id": monimeSpaceId,
-        "Idempotency-Key": `refund_${args.refundId}_v2`,
+        "Idempotency-Key": `refund_${args.refundId}_${Date.now()}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -2219,6 +2219,50 @@ export const reconcileExistingRegistrationPaymentInternal = internalMutation({
       updatedAt: Date.now(),
     });
 
-    return { reconciled: true, paymentId, ref, restaurantName: rest.name, amountMinor: args.amountMinor };
+    return {
+      reconciled: true,
+      paymentId,
+      ref,
+      restaurantName: rest.name,
+      amountMinor: args.amountMinor,
+    };
+  },
+});
+
+export const checkMonimePayoutStatusInternal = internalAction({
+  args: { payoutId: v.string() },
+  handler: async (_ctx, args): Promise<Record<string, unknown>> => {
+    const monimeToken = getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN);
+    const monimeSpaceId = getConfiguredEnv(process.env.MONIME_SPACE_ID);
+    const financialAccountId = getConfiguredEnv(
+      process.env.MONIME_FINANCIAL_ACCOUNT_ID
+    );
+    if (!monimeToken || !monimeSpaceId) {
+      return { error: "Missing Monime credentials" };
+    }
+    const headers = {
+      Authorization: `Bearer ${monimeToken}`,
+      "Monime-Space-Id": monimeSpaceId,
+    };
+    const [pResp, faResp] = await Promise.all([
+      fetch(
+        `https://api.monime.io/v1/payouts/${encodeURIComponent(args.payoutId)}`,
+        { method: "GET", headers }
+      ),
+      financialAccountId
+        ? fetch(
+            `https://api.monime.io/v1/financial-accounts/${encodeURIComponent(financialAccountId)}`,
+            { method: "GET", headers }
+          )
+        : Promise.resolve(null),
+    ]);
+    const payoutBody = await pResp.text();
+    const accountBody = faResp ? await faResp.text() : null;
+    return {
+      payoutHttpStatus: pResp.status,
+      payout: payoutBody.slice(0, 1000),
+      accountHttpStatus: faResp?.status ?? null,
+      account: accountBody ? accountBody.slice(0, 600) : null,
+    };
   },
 });

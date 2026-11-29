@@ -2266,3 +2266,43 @@ export const checkMonimePayoutStatusInternal = internalAction({
     };
   },
 });
+
+export const restoreFailedRefundPaymentInternal = internalMutation({
+  args: { paymentId: v.id("payments") },
+  handler: async (ctx, args) => {
+    const payment = await ctx.db.get(args.paymentId);
+    if (!payment) throw new ConvexError("Payment not found.");
+    const now = Date.now();
+    await ctx.db.patch(payment._id, {
+      status: "succeeded",
+      refundedAmountMinor: 0,
+      updatedAt: now,
+    });
+    const txn = await ctx.db
+      .query("transactions")
+      .withIndex("by_payment", (q) => q.eq("paymentId", payment._id))
+      .unique();
+    if (txn) {
+      await ctx.db.patch(txn._id, {
+        status: "succeeded",
+        refundedAmountMinor: 0,
+        updatedAt: now,
+      });
+    }
+    const refunds = await ctx.db
+      .query("refunds")
+      .withIndex("by_payment", (q) => q.eq("paymentId", payment._id))
+      .collect();
+    for (const r of refunds) {
+      if (!r.providerRefundId || r.status === "failed") {
+        await ctx.db.delete(r._id);
+      }
+    }
+    return {
+      restored: true,
+      transactionReference: payment.transactionReference,
+      amountMinor: payment.amountMinor,
+      status: "succeeded",
+    };
+  },
+});

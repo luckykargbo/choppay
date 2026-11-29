@@ -469,6 +469,47 @@ export function renderChopPayAdminPortalHtml(): string {
     @media (min-width: 960px) {
       .split-grid { grid-template-columns: 1fr 1fr; }
     }
+
+    /* ================= DISTINCT ROLE-SEGREGATED THEMES ================= */
+    body.role-support {
+      --green: #1976D2;
+      --green-deep: #0D47A1;
+      --green-soft: #E8F2FC;
+      --green-line: #BDD9F8;
+      --bg: #F2F6FC;
+      --border: #D9E5F5;
+      --shadow-sm: 0 2px 8px rgba(13, 71, 161, 0.06);
+      --shadow-md: 0 12px 32px rgba(13, 71, 161, 0.11);
+    }
+    body.role-finance {
+      --green: #0E7490;
+      --green-deep: #0F4C5C;
+      --green-soft: #E6F4F6;
+      --green-line: #B8DFE6;
+      --bg: #F3F8F9;
+      --border: #D6E7EA;
+      --shadow-sm: 0 2px 8px rgba(15, 76, 92, 0.06);
+      --shadow-md: 0 12px 32px rgba(15, 76, 92, 0.11);
+    }
+    .role-hero {
+      border-radius: 18px;
+      padding: 18px 20px;
+      color: #fff;
+      background: linear-gradient(135deg, var(--green-deep) 0%, var(--green) 100%);
+      margin-bottom: 16px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      box-shadow: var(--shadow-md);
+    }
+    .role-hero h3 { margin: 0 0 4px; font-size: 18px; color: #fff; }
+    .role-hero p { margin: 0; font-size: 13px; color: rgba(255,255,255,0.88); }
+    .chart-box { width: 100%; overflow-x: auto; padding-top: 6px; }
+    .donut-wrap {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 22px; padding: 8px 0;
+    }
+    .legend-list { display: flex; flex-direction: column; gap: 10px; min-width: 190px; flex: 1; }
+    .legend-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+    .legend-dot { width: 11px; height: 11px; border-radius: 999px; flex-shrink: 0; display: inline-block; margin-right: 8px; }
+    .preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
   </style>
 </head>
 <body>
@@ -614,17 +655,59 @@ export function renderChopPayAdminPortalHtml(): string {
       users: { q: "", status: "all", limit: 20 },
     };
     let pendingRestaurantsCount = 0;
+    let financeRange = "30d";
 
-    const NAV_META = [
-      { id: "overview", group: "Operations", label: "Overview", short: "Overview", subtitle: "Real-time KPIs, Monime volume & quick actions" },
-      { id: "restaurants", group: "Operations", label: "Restaurants", short: "Restaurants", subtitle: "Merchant onboarding & verification queue" },
-      { id: "orders", group: "Operations", label: "Orders", short: "Orders", subtitle: "Delivery, pre-order & table order activity" },
-      { id: "escrow", group: "Finance & Safety", label: "Escrow Vault", short: "Escrow", subtitle: "Held funds, delivery codes & dispute settlement" },
-      { id: "governance", group: "Finance & Safety", label: "Finance & Logs", short: "Finance", subtitle: "Settled transactions, SMTP outbox & audit trail" },
-      { id: "users", group: "Access & Team", label: "Mobile Users", short: "Users", subtitle: "Customers & restaurant owner accounts" },
-      { id: "staff", group: "Access & Team", label: "Admin Team", short: "Team", subtitle: "Role-based staff logins & instant revocation", superOnly: true },
-      { id: "security", group: "Access & Team", label: "Security & 2FA", short: "Security", subtitle: "Admin credentials & mandatory Email OTP settings" },
-    ];
+    const ROLE_CONFIG = {
+      super_admin: {
+        bodyClass: "role-super",
+        brandTitle: "ChopPay Executive",
+        brandSub: "Full Platform Control",
+        defaultTab: "overview",
+        nav: [
+          { id: "overview", group: "Executive", label: "Executive Overview", short: "Overview", subtitle: "Full platform KPIs, volume & quick controls" },
+          { id: "treasury", group: "Executive", label: "Revenue & Fee Settings", short: "Revenue", subtitle: "Daily/monthly/annual charts & business registration fees" },
+          { id: "restaurants", group: "Operations", label: "Restaurants", short: "Restaurants", subtitle: "Merchant onboarding & verification queue" },
+          { id: "orders", group: "Operations", label: "Orders", short: "Orders", subtitle: "Delivery, pre-order & table order activity" },
+          { id: "escrow", group: "Finance & Safety", label: "Escrow Vault", short: "Escrow", subtitle: "Held funds, delivery codes & dispute settlement" },
+          { id: "governance", group: "Finance & Safety", label: "Ledger & Audit", short: "Ledger", subtitle: "Settled transactions, SMTP outbox & audit trail" },
+          { id: "users", group: "Access & Team", label: "Mobile Users", short: "Users", subtitle: "Customers & restaurant owner accounts" },
+          { id: "staff", group: "Access & Team", label: "Admin Team", short: "Team", subtitle: "Create Support & Finance staff logins" },
+          { id: "security", group: "Access & Team", label: "Security & 2FA", short: "Security", subtitle: "Admin credentials & mandatory Email OTP" },
+        ],
+      },
+      support_admin: {
+        bodyClass: "role-support",
+        brandTitle: "ChopPay Support Desk",
+        brandSub: "Merchants, Orders & Care",
+        defaultTab: "support_home",
+        nav: [
+          { id: "support_home", group: "Support Desk", label: "Support Queue", short: "Queue", subtitle: "Pending merchant reviews, open disputes & live care" },
+          { id: "restaurants", group: "Support Desk", label: "Merchant Reviews", short: "Merchants", subtitle: "Approve, reject, or suspend restaurant applications" },
+          { id: "orders", group: "Support Desk", label: "Customer Orders", short: "Orders", subtitle: "Track customer orders & resolve delivery issues" },
+          { id: "escrow", group: "Support Desk", label: "Dispute Desk", short: "Disputes", subtitle: "Resolve customer & vendor order disputes" },
+          { id: "users", group: "Support Desk", label: "Mobile Accounts", short: "Users", subtitle: "Assist customers & manage account status" },
+          { id: "security", group: "Account", label: "My Security", short: "Security", subtitle: "Update your password & 2FA email" },
+        ],
+      },
+      finance_admin: {
+        bodyClass: "role-finance",
+        brandTitle: "ChopPay Treasury",
+        brandSub: "Earnings, Fees & Payouts",
+        defaultTab: "treasury",
+        nav: [
+          { id: "treasury", group: "Treasury & Analytics", label: "Earnings & Charts", short: "Earnings", subtitle: "Daily, weekly, monthly & annual revenue analytics + fee controls" },
+          { id: "escrow", group: "Treasury & Analytics", label: "Escrow Vault", short: "Escrow", subtitle: "Held escrow balances, releases & split refunds" },
+          { id: "governance", group: "Treasury & Analytics", label: "Settled Ledger", short: "Ledger", subtitle: "Verified Monime transactions, receipt outbox & audit trail" },
+          { id: "orders", group: "Treasury & Analytics", label: "Order Financials", short: "Orders", subtitle: "Paid vs unpaid order totals & fee reconciliation" },
+          { id: "security", group: "Account", label: "My Security", short: "Security", subtitle: "Update your password & 2FA email" },
+        ],
+      },
+    };
+
+    function getActiveRoleConfig() {
+      const role = (currentAdmin && currentAdmin.role) || "super_admin";
+      return ROLE_CONFIG[role] || ROLE_CONFIG.super_admin;
+    }
 
     const fmtNle = (minor) => "NLe " + ((Number(minor || 0)) / 100).toFixed(2);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
@@ -831,8 +914,12 @@ export function renderChopPayAdminPortalHtml(): string {
     }
 
     function renderNavigation() {
-      const items = NAV_META.filter((m) => !m.superOnly || (currentAdmin && currentAdmin.role === "super_admin"));
-      const groups = ["Operations", "Finance & Safety", "Access & Team"];
+      const cfg = getActiveRoleConfig();
+      const items = cfg.nav;
+      const groups = [];
+      for (const it of items) {
+        if (!groups.includes(it.group)) groups.push(it.group);
+      }
       let sidebarHtml = "";
       for (const grp of groups) {
         const grpItems = items.filter((i) => i.group === grp);
@@ -859,13 +946,18 @@ export function renderChopPayAdminPortalHtml(): string {
         return '<button class="rail-pill' + activeCls + '" onclick="switchTab(\\'' + item.id + '\\')">' + esc(item.short + suffix) + '</button>';
       }).join("");
 
-      const activeMeta = NAV_META.find((m) => m.id === currentTab) || NAV_META[0];
+      const activeMeta = items.find((m) => m.id === currentTab) || items[0];
       document.getElementById("pageTitle").textContent = activeMeta.label;
       document.getElementById("pageSubtitle").textContent = activeMeta.subtitle;
     }
 
     function showDashboard(admin) {
       currentAdmin = admin;
+      const cfg = getActiveRoleConfig();
+      document.body.classList.remove("role-super", "role-support", "role-finance");
+      document.body.classList.add(cfg.bodyClass);
+      document.querySelectorAll(".sidebar-brand h1").forEach((h) => { h.textContent = cfg.brandTitle; });
+      document.querySelectorAll(".sidebar-brand span").forEach((s) => { s.textContent = cfg.brandSub; });
       const roleLabel = (admin.role || "super_admin").replace(/_/g, " ").toUpperCase();
       for (const prefix of ["sidebar", "drawer"]) {
         document.getElementById(prefix + "AdminName").textContent = admin.displayName;
@@ -875,11 +967,12 @@ export function renderChopPayAdminPortalHtml(): string {
       document.getElementById("loginView").classList.add("hidden");
       document.getElementById("dashboardView").classList.remove("hidden");
       showLoginError("");
-      switchTab("overview");
+      switchTab(cfg.defaultTab);
     }
 
     async function signOut() {
       try { await api("/logout", "POST", {}); } catch (_) {}
+      document.body.classList.remove("role-super", "role-support", "role-finance");
       showLoginScreen("");
     }
 
@@ -896,6 +989,8 @@ export function renderChopPayAdminPortalHtml(): string {
       el.innerHTML = '<div class="panel"><span class="muted">Loading live ChopPay Cloud data...</span></div>';
       try {
         if (currentTab === "overview") await renderOverview(el);
+        else if (currentTab === "support_home") await renderSupportHome(el);
+        else if (currentTab === "treasury") await renderTreasury(el);
         else if (currentTab === "restaurants") await loadAndRenderRestaurants(el);
         else if (currentTab === "escrow") await loadAndRenderEscrow(el);
         else if (currentTab === "orders") await loadAndRenderOrders(el);
@@ -903,6 +998,190 @@ export function renderChopPayAdminPortalHtml(): string {
         else if (currentTab === "governance") await renderGovernance(el);
         else if (currentTab === "staff") await renderAdminStaff(el);
         else if (currentTab === "security") renderSecurity(el);
+      } catch (err) {
+        showBanner(err.message, "");
+      }
+    }
+
+    /* ================= SUPPORT DESK HOME (SEPARATE ROLE DASHBOARD) ================= */
+    async function renderSupportHome(el) {
+      const ov = await api("/overview");
+      pendingRestaurantsCount = Number(ov.pendingRestaurants || 0);
+      renderNavigation();
+      el.innerHTML =
+        '<div class="role-hero">' +
+          '<div><h3>ChopPay Support &amp; Operations Desk</h3><p>Assist merchants, verify new restaurants, monitor customer orders &amp; resolve disputes.</p></div>' +
+          '<span class="badge ok" style="background:rgba(255,255,255,0.2);color:#fff;">Support Workspace</span>' +
+        '</div>' +
+        '<div class="grid-kpi kpi-4">' +
+          '<div class="kpi"><div class="label">Pending Merchants</div><div class="value">' + esc(ov.pendingRestaurants) + '</div><div class="sub">Awaiting verification</div></div>' +
+          '<div class="kpi"><div class="label">Open Disputes</div><div class="value">' + esc(ov.openDisputesCount) + '</div><div class="sub">Customer care queue</div></div>' +
+          '<div class="kpi"><div class="label">Total Orders</div><div class="value">' + esc(ov.totalOrders) + '</div><div class="sub">' + esc(ov.paidOrdersCount || 0) + ' paid orders</div></div>' +
+          '<div class="kpi"><div class="label">Mobile Users</div><div class="value">' + esc(ov.totalUsers) + '</div><div class="sub">Active Sierra Leone accounts</div></div>' +
+        '</div>' +
+        '<div class="split-grid">' +
+          '<div class="panel">' +
+            '<div class="panel-head"><h3>Priority Support Actions</h3></div>' +
+            '<p class="muted" style="margin-top:0;line-height:1.5;">Jump straight into pending restaurant approvals, live customer orders, or open escrow disputes.</p>' +
+            '<div class="btn-row">' +
+              '<button class="btn primary" onclick="switchTab(\\'restaurants\\')">Review Pending Merchants (' + esc(ov.pendingRestaurants) + ')</button>' +
+              '<button class="btn" onclick="switchTab(\\'escrow\\')">Open Dispute Desk (' + esc(ov.openDisputesCount) + ')</button>' +
+              '<button class="btn" onclick="switchTab(\\'orders\\')">Track Customer Orders</button>' +
+              '<button class="btn" onclick="switchTab(\\'users\\')">Manage Mobile Accounts</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel">' +
+            '<div class="panel-head"><h3>Support Role Permissions</h3><span class="badge ok">Scoped</span></div>' +
+            '<div class="m-meta" style="border-top:none;border-bottom:none;padding-top:0;margin-bottom:0;">' +
+              '<div class="m-meta-item"><div class="m-meta-k">Merchants &amp; Users</div><div class="m-meta-v">Approve / Suspend / Care</div></div>' +
+              '<div class="m-meta-item"><div class="m-meta-k">Order Disputes</div><div class="m-meta-v">Review &amp; Resolve</div></div>' +
+              '<div class="m-meta-item"><div class="m-meta-k">Treasury &amp; Fees</div><div class="m-meta-v">Restricted to Finance</div></div>' +
+              '<div class="m-meta-item"><div class="m-meta-k">Admin Team</div><div class="m-meta-v">Restricted to Super Admin</div></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    }
+
+    /* ================= FINANCE & TREASURY ANALYTICS + FEE SETTINGS ================= */
+    function setFinanceRange(range) {
+      financeRange = range;
+      const el = document.getElementById("tabContent");
+      renderTreasury(el);
+    }
+
+    function applyRegFeePreset(nleAmount) {
+      const inp = document.getElementById("regFeeNleInput");
+      if (inp) inp.value = String(nleAmount);
+    }
+
+    function buildBarChartSvg(series) {
+      const w = 560, h = 190, padL = 12, padR = 12, padT = 22, padB = 34;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      const maxVal = Math.max(100, ...series.map((s) => Math.max(s.volumeMinor, s.earningsMinor)));
+      const gap = 8;
+      const barW = Math.max(14, (plotW - gap * (series.length - 1)) / Math.max(1, series.length));
+      const bars = series.map((s, i) => {
+        const x = padL + i * (barW + gap);
+        const volH = Math.max(3, Math.round((s.volumeMinor / maxVal) * plotH));
+        const feeH = Math.max(s.earningsMinor > 0 ? 4 : 0, Math.round((s.earningsMinor / maxVal) * plotH));
+        const yVol = padT + plotH - volH;
+        const yFee = padT + plotH - feeH;
+        return '<g>' +
+          '<rect x="' + x.toFixed(1) + '" y="' + yVol + '" width="' + barW.toFixed(1) + '" height="' + volH + '" rx="6" fill="var(--green-line)"/>' +
+          (feeH > 0 ? '<rect x="' + x.toFixed(1) + '" y="' + yFee + '" width="' + barW.toFixed(1) + '" height="' + feeH + '" rx="5" fill="var(--green-deep)"/>' : '') +
+          '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (h - 10) + '" text-anchor="middle" font-size="10.5" fill="#566A5D" font-weight="600">' + esc(s.label) + '</text>' +
+        '</g>';
+      }).join("");
+      return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;max-width:100%;height:auto;display:block;">' +
+        '<line x1="' + padL + '" y1="' + (padT + plotH) + '" x2="' + (w - padR) + '" y2="' + (padT + plotH) + '" stroke="#D6E7EA" stroke-width="1.5"/>' +
+        bars +
+      '</svg>';
+    }
+
+    function buildChannelDonutSvg(channels) {
+      const total = channels.reduce((s, c) => s + c.amountMinor, 0);
+      const r = 56, cx = 74, cy = 74, circ = 2 * Math.PI * r;
+      let offset = 0;
+      const segs = total > 0
+        ? channels.filter((c) => c.amountMinor > 0).map((c) => {
+            const frac = c.amountMinor / total;
+            const dash = frac * circ;
+            const el = '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="' + c.color + '" stroke-width="20" stroke-dasharray="' + dash.toFixed(2) + ' ' + (circ - dash).toFixed(2) + '" stroke-dashoffset="' + (-offset).toFixed(2) + '" transform="rotate(-90 ' + cx + ' ' + cy + ')"/>';
+            offset += dash;
+            return el;
+          }).join("")
+        : '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="#DCE9EC" stroke-width="20"/>';
+      return '<svg width="148" height="148" viewBox="0 0 148 148" style="flex-shrink:0;">' +
+        segs +
+        '<text x="74" y="70" text-anchor="middle" font-size="11" fill="#566A5D" font-weight="700">CHANNELS</text>' +
+        '<text x="74" y="88" text-anchor="middle" font-size="12.5" fill="var(--green-deep)" font-weight="800">' + (total > 0 ? fmtNle(total) : 'NLe 0.00') + '</text>' +
+      '</svg>';
+    }
+
+    async function renderTreasury(el) {
+      const fin = await api("/finance/analytics?range=" + encodeURIComponent(financeRange));
+      const regFeeNle = ((fin.settings.businessRegistrationFeeMinor || 0) / 100).toFixed(2);
+      const svcPct = ((fin.settings.platformServiceFeeBps || 150) / 100).toFixed(2);
+      const ranges = [
+        ["1d", "Today (1D)"],
+        ["7d", "7 Days"],
+        ["30d", "Month (30D)"],
+        ["365d", "Annual (1Y)"],
+        ["all", "All Time"],
+      ];
+      const legendHtml = (fin.channels || []).map((c) =>
+        '<div class="legend-item">' +
+          '<span><span class="legend-dot" style="background:' + c.color + ';"></span>' + esc(c.label) + '</span>' +
+          '<strong>' + fmtNle(c.amountMinor) + '</strong>' +
+        '</div>'
+      ).join("");
+
+      el.innerHTML =
+        '<div class="role-hero">' +
+          '<div><h3>ChopPay Finance &amp; Treasury Analytics</h3><p>Live daily, weekly, monthly &amp; annual earnings, Monime channel pie chart, and dynamic registration fees.</p></div>' +
+          '<span class="badge ok" style="background:rgba(255,255,255,0.2);color:#fff;">' + esc(svcPct) + '% Fee Active</span>' +
+        '</div>' +
+        '<div class="chip-row" style="margin-bottom:14px;">' +
+          ranges.map(([k, lbl]) =>
+            '<button class="chip' + (financeRange === k ? ' active' : '') + '" onclick="setFinanceRange(\\'' + k + '\\')">' + lbl + '</button>'
+          ).join("") +
+        '</div>' +
+        '<div class="grid-kpi kpi-4">' +
+          '<div class="kpi"><div class="label">Today (24h)</div><div class="value">' + fmtNle(fin.horizons.day.earningsMinor) + '</div><div class="sub">Vol: ' + fmtNle(fin.horizons.day.volumeMinor) + '</div></div>' +
+          '<div class="kpi"><div class="label">Last 7 Days</div><div class="value">' + fmtNle(fin.horizons.week.earningsMinor) + '</div><div class="sub">Vol: ' + fmtNle(fin.horizons.week.volumeMinor) + '</div></div>' +
+          '<div class="kpi"><div class="label">Monthly (30d)</div><div class="value">' + fmtNle(fin.horizons.month.earningsMinor) + '</div><div class="sub">Vol: ' + fmtNle(fin.horizons.month.volumeMinor) + '</div></div>' +
+          '<div class="kpi"><div class="label">Annual (365d)</div><div class="value">' + fmtNle(fin.horizons.year.earningsMinor) + '</div><div class="sub">Vol: ' + fmtNle(fin.horizons.year.volumeMinor) + '</div></div>' +
+        '</div>' +
+        '<div class="split-grid">' +
+          '<div class="panel">' +
+            '<div class="panel-head"><h3>Volume &amp; Earnings Bar Chart</h3><span class="badge ok">' + esc(fin.succeededCount) + ' Paid Txns</span></div>' +
+            '<div class="muted" style="margin-bottom:8px;">Selected Period Earnings: <strong>' + fmtNle(fin.totalChopPayEarningsMinor) + '</strong> (Order Fees: ' + fmtNle(fin.orderFeeEarningsMinor) + ' &bull; Reg Fees: ' + fmtNle(fin.registrationEarningsMinor) + ')</div>' +
+            '<div class="chart-box">' + buildBarChartSvg(fin.series || []) + '</div>' +
+          '</div>' +
+          '<div class="panel">' +
+            '<div class="panel-head"><h3>Mobile Money Channel Pie Chart</h3></div>' +
+            '<div class="donut-wrap">' +
+              buildChannelDonutSvg(fin.channels || []) +
+              '<div class="legend-list">' + legendHtml + '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="panel">' +
+          '<div class="panel-head"><h3>Dynamic Business Registration Fee &amp; Payout Settings</h3><span class="badge ok">Live Mobile Money Pricing</span></div>' +
+          '<p class="muted" style="margin-top:0;line-height:1.5;">Set the exact registration fee (in NLe) charged when a business or restaurant registers on ChopPay. Users pay this amount live via Orange Money, AfriMoney, or Q Money. Set to <strong>0</strong> for free onboarding.</p>' +
+          '<div class="preset-row">' +
+            '<button type="button" class="chip" onclick="applyRegFeePreset(0)">Free (NLe 0)</button>' +
+            '<button type="button" class="chip" onclick="applyRegFeePreset(200)">NLe 200</button>' +
+            '<button type="button" class="chip" onclick="applyRegFeePreset(500)">NLe 500</button>' +
+            '<button type="button" class="chip" onclick="applyRegFeePreset(2000)">NLe 2,000</button>' +
+            '<button type="button" class="chip" onclick="applyRegFeePreset(5000)">NLe 5,000</button>' +
+          '</div>' +
+          '<form onsubmit="handleSaveFinanceSettings(event)" style="max-width:520px;">' +
+            '<div class="field"><label for="regFeeNleInput">Business Registration Fee (NLe)</label><input id="regFeeNleInput" type="number" min="0" max="1000000" step="0.01" value="' + esc(regFeeNle) + '" required /></div>' +
+            '<div class="field"><label for="svcFeePctInput">Platform Service Fee (% — default 1.50%)</label><input id="svcFeePctInput" type="number" min="0" max="20" step="0.05" value="' + esc(svcPct) + '" required /></div>' +
+            '<button class="submit-btn" type="submit">Save Live Fee Settings</button>' +
+          '</form>' +
+        '</div>';
+    }
+
+    async function handleSaveFinanceSettings(ev) {
+      ev.preventDefault();
+      const regNle = parseFloat(document.getElementById("regFeeNleInput").value || "0");
+      const svcPct = parseFloat(document.getElementById("svcFeePctInput").value || "1.5");
+      if (Number.isNaN(regNle) || regNle < 0) {
+        showBanner("Enter a valid Business Registration Fee in NLe.", "");
+        return;
+      }
+      try {
+        const res = await api("/finance/settings", "POST", {
+          businessRegistrationFeeMinor: Math.round(regNle * 100),
+          platformServiceFeeBps: Math.round(svcPct * 100),
+        });
+        await refreshCurrentTab(
+          "Saved! Business Registration Fee is now " + fmtNle(res.settings.businessRegistrationFeeMinor) +
+          " and Platform Service Fee is " + (res.settings.platformServiceFeeBps / 100).toFixed(2) + "%."
+        );
       } catch (err) {
         showBanner(err.message, "");
       }

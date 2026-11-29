@@ -601,6 +601,10 @@ export const getWebAdminOverviewInternal = internalQuery({
     const totalRefundedMinor = holds
       .filter((h) => h.status === "refunded")
       .reduce((sum, h) => sum + (h.customerRefundedMinor ?? h.grossAmountMinor), 0);
+    const totalPlatformFeeMinor = holds.reduce(
+      (sum, h) => sum + (h.platformFeeMinor ?? 0),
+      0
+    );
 
     return {
       totalUsers: profiles.filter((p) => !p.isDemoSeed).length,
@@ -609,7 +613,9 @@ export const getWebAdminOverviewInternal = internalQuery({
       pendingRestaurants: restaurants.filter((r) => r.verificationStatus === "pending").length,
       approvedRestaurants: restaurants.filter((r) => r.verificationStatus === "approved").length,
       totalOrders: orders.length,
+      paidOrdersCount: orders.filter((o) => o.paymentStatus === "paid").length,
       totalRevenueMinor: totalVolumeMinor,
+      totalPlatformFeeMinor,
       totalHeldMinor,
       totalReleasedMinor,
       totalRefundedMinor,
@@ -892,5 +898,212 @@ export const getWebAdminGovernanceInternal = internalQuery({
       ctx.db.query("audit_logs").withIndex("by_created_at").order("desc").take(50),
     ]);
     return { txns, emails, logs };
+  },
+});
+
+export const getFinanceAnalyticsInternal = internalQuery({
+  args: {
+    range: v.optional(
+      v.union(
+        v.literal("1d"),
+        v.literal("7d"),
+        v.literal("30d"),
+        v.literal("365d"),
+        v.literal("all")
+      )
+    ),
+  },
+  handler: async (ctx, args) => {
+    const range = args.range ?? "30d";
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const cutoff =
+      range === "1d"
+        ? now - dayMs
+        : range === "7d"
+          ? now - 7 * dayMs
+          : range === "30d"
+            ? now - 30 * dayMs
+            : range === "365d"
+              ? now - 365 * dayMs
+              : 0;
+
+    const [payments, holds, settingsRow] = await Promise.all([
+      ctx.db.query("payments").collect(),
+      ctx.db.query("escrow_holds").collect(),
+      ctx.db
+        .query("platform_settings")
+        .withIndex("by_key", (q) => q.eq("key", "finance_config"))
+        .unique(),
+    ]);
+
+    const succeeded = payments.filter(
+      (p) => p.status === "succeeded" && p.createdAt >= cutoff
+    );
+    const holdsInRange = holds.filter((h) => h.createdAt >= cutoff);
+
+    const grossVolumeMinor = succeeded.reduce((s, p) => s + p.amountMinor, 0);
+    const orderFeeEarningsMinor = holdsInRange.reduce(
+      (s, h) => s + (h.platformFeeMinor ?? 0),
+      0
+    );
+    const registrationEarningsMinor = succeeded
+      .filter((p) => p.transactionReference.startsWith("REG-"))
+      .reduce((s, p) => s + p.amountMinor, 0);
+    const totalChopPayEarningsMinor =
+      orderFeeEarningsMinor + registrationEarningsMinor;
+
+    // Channel breakdown for Pie/Donut Chart
+    const channelTotals: Record<string, number> = {
+      orange_money: 0,
+      afrimoney: 0,
+      qmoney: 0,
+      monime_checkout: 0,
+    };
+    for (const p of succeeded) {
+      const ch = p.paymentChannel ?? "monime_checkout";
+      if (ch in channelTotals) {
+        channelTotals[ch] += p.amountMinor;
+      } else {
+        channelTotals.monime_checkout += p.amountMinor;
+      }
+    }
+
+    // Time-series buckets for Bar Chart
+    const bucketCount = range === "1d" ? 6 : range === "7d" ? 7 : range === "30d" ? 10 : 12;
+    const spanMs =
+      range === "1d"
+        ? dayMs
+        : range === "7d"
+          ? 7 * dayMs
+          : range === "30d"
+            ? 30 * dayMs
+            : 365 * dayMs;
+    const startTs = now - spanMs;
+    const stepMs = spanMs / bucketCount;
+    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const series = Array.from({ length: bucketCount }, (_, i) => {
+      const bStart = startTs + i * stepMs;
+      const bEnd = bStart + stepMs;
+      const d = new Date(bEnd);
+      const label =
+        range === "1d"
+          ? `${String(d.getUTCHours()).padStart(2, "0")}h`
+          : range === "365d" || range === "all"
+            ? monthNames[d.getUTCMonth()]
+            : `${d.getUTCDate()} ${monthNames[d.getUTCMonth()]}`;
+      const vol = succeeded
+        .filter((p) => p.createdAt >= bStart && p.createdAt < bEnd)
+        .reduce((s, p) => s + p.amountMinor, 0);
+      const fee = holdsInRange
+        .filter((h) => h.createdAt >= bStart && h.createdAt < bEnd)
+        .reduce((s, h) => s + (h.platformFeeMinor ?? 0), 0);
+      return { label, volumeMinor: vol, earningsMinor: fee };
+    });
+
+    // Quick multi-horizon summary (Today / 7d / 30d / 1y)
+    const sumSince = (since: number) => ({
+      volumeMinor: payments
+        .filter((p) => p.status === "succeeded" && p.createdAt >= since)
+        .reduce((s, p) => s + p.amountMinor, 0),
+      earningsMinor:
+        holds
+          .filter((h) => h.createdAt >= since)
+          .reduce((s, h) => s + (h.platformFeeMinor ?? 0), 0) +
+        payments
+          .filter(
+            (p) =>
+              p.status === "succeeded" &&
+              p.createdAt >= since &&
+              p.transactionReference.startsWith("REG-")
+          )
+          .reduce((s, p) => s + p.amountMinor, 0),
+    });
+
+    return {
+      range,
+      grossVolumeMinor,
+      orderFeeEarningsMinor,
+      registrationEarningsMinor,
+      totalChopPayEarningsMinor,
+      succeededCount: succeeded.length,
+      horizons: {
+        day: sumSince(now - dayMs),
+        week: sumSince(now - 7 * dayMs),
+        month: sumSince(now - 30 * dayMs),
+        year: sumSince(now - 365 * dayMs),
+      },
+      channels: [
+        { key: "orange_money", label: "Orange Money (m17)", amountMinor: channelTotals.orange_money, color: "#FF6B00" },
+        { key: "afrimoney", label: "AfriMoney (m18)", amountMinor: channelTotals.afrimoney, color: "#7B2CBF" },
+        { key: "qmoney", label: "Q Money (m13)", amountMinor: channelTotals.qmoney, color: "#0096C7" },
+        { key: "monime_checkout", label: "Hosted Checkout", amountMinor: channelTotals.monime_checkout, color: "#1EB53A" },
+      ],
+      series,
+      settings: {
+        businessRegistrationFeeMinor: settingsRow?.businessRegistrationFeeMinor ?? 0,
+        platformServiceFeeBps: settingsRow?.platformServiceFeeBps ?? 150,
+        currencyCode: settingsRow?.currencyCode ?? "SLE",
+        updatedByAdmin: settingsRow?.updatedByAdmin ?? "default",
+        updatedAt: settingsRow?.updatedAt ?? now,
+      },
+    };
+  },
+});
+
+export const updateFinanceSettingsInternal = internalMutation({
+  args: {
+    businessRegistrationFeeMinor: v.number(),
+    platformServiceFeeBps: v.optional(v.number()),
+    adminUsername: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const cleanRegFee = Math.round(args.businessRegistrationFeeMinor);
+    if (!Number.isFinite(cleanRegFee) || cleanRegFee < 0 || cleanRegFee > 100_000_000) {
+      throw new ConvexError(
+        "VALIDATION_ERROR: Business registration fee must be between NLe 0 and NLe 1,000,000."
+      );
+    }
+    const cleanBps =
+      args.platformServiceFeeBps !== undefined
+        ? Math.round(args.platformServiceFeeBps)
+        : 150;
+    if (cleanBps < 0 || cleanBps > 2000) {
+      throw new ConvexError(
+        "VALIDATION_ERROR: Platform service fee must be between 0% and 20%."
+      );
+    }
+
+    const now = Date.now();
+    const existing = await ctx.db
+      .query("platform_settings")
+      .withIndex("by_key", (q) => q.eq("key", "finance_config"))
+      .unique();
+
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        businessRegistrationFeeMinor: cleanRegFee,
+        platformServiceFeeBps: cleanBps,
+        updatedByAdmin: args.adminUsername,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.insert("platform_settings", {
+        key: "finance_config",
+        businessRegistrationFeeMinor: cleanRegFee,
+        platformServiceFeeBps: cleanBps,
+        currencyCode: "SLE",
+        updatedByAdmin: args.adminUsername,
+        updatedAt: now,
+      });
+    }
+
+    return {
+      businessRegistrationFeeMinor: cleanRegFee,
+      platformServiceFeeBps: cleanBps,
+      currencyCode: "SLE",
+      updatedByAdmin: args.adminUsername,
+      updatedAt: now,
+    };
   },
 });

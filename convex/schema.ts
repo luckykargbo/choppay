@@ -1025,4 +1025,14 @@ export default defineSchema({
   })
     .index("by_challenge_hash", ["challengeTokenHash"])
     .index("by_account", ["accountId"]),
+
+  // 45. Dynamic Platform Finance & Fee Settings (editable by Finance & Super Admin)
+  platform_settings: defineTable({
+    key: v.string(), // e.g. "finance_config"
+    businessRegistrationFeeMinor: v.number(), // Integer minor units (e.g. 20000 = NLe 200.00, 0 = Free)
+    platformServiceFeeBps: v.number(), // Basis points (150 = 1.50%)
+    currencyCode: v.string(), // "SLE"
+    updatedByAdmin: v.optional(v.string()),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
 });

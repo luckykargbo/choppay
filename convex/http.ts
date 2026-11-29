@@ -431,10 +431,22 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     const session = await requireWebAdminSession(ctx, request);
     if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
-    const data = await ctx.runQuery(
+    const data = (await ctx.runQuery(
       internal.adminWebAuth.getWebAdminOverviewInternal,
       {}
-    );
+    )) as Record<string, unknown>;
+    // Role-scoped projection: Support Admin sees operational metrics only (no treasury totals)
+    if (session.role === "support_admin") {
+      return jsonResponse({
+        totalUsers: data.totalUsers,
+        totalRestaurants: data.totalRestaurants,
+        pendingRestaurants: data.pendingRestaurants,
+        approvedRestaurants: data.approvedRestaurants,
+        totalOrders: data.totalOrders,
+        paidOrdersCount: data.paidOrdersCount,
+        openDisputesCount: data.openDisputesCount,
+      });
+    }
     return jsonResponse(data);
   }),
 });
@@ -445,6 +457,9 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     const session = await requireWebAdminSession(ctx, request);
     if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "finance_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Support or Super Admin role required." }, 403);
+    }
     const list = await ctx.runQuery(
       internal.adminWebAuth.listWebAdminRestaurantsInternal,
       {}
@@ -554,6 +569,9 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     const session = await requireWebAdminSession(ctx, request);
     if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "finance_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Support or Super Admin role required." }, 403);
+    }
     const list = await ctx.runQuery(
       internal.adminWebAuth.listWebAdminUsersInternal,
       {}
@@ -602,11 +620,75 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     const session = await requireWebAdminSession(ctx, request);
     if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "support_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Finance or Super Admin role required." }, 403);
+    }
     const data = await ctx.runQuery(
       internal.adminWebAuth.getWebAdminGovernanceInternal,
       {}
     );
     return jsonResponse(data);
+  }),
+});
+
+http.route({
+  path: "/admin/api/finance/analytics",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "support_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Finance or Super Admin role required." }, 403);
+    }
+    const url = new URL(request.url);
+    const rawRange = (url.searchParams.get("range") ?? "30d").toLowerCase();
+    const validRanges = ["1d", "7d", "30d", "365d", "all"] as const;
+    const range = (validRanges as readonly string[]).includes(rawRange)
+      ? (rawRange as (typeof validRanges)[number])
+      : "30d";
+    const data = await ctx.runQuery(
+      internal.adminWebAuth.getFinanceAnalyticsInternal,
+      { range }
+    );
+    return jsonResponse(data);
+  }),
+});
+
+http.route({
+  path: "/admin/api/finance/settings",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const session = await requireWebAdminSession(ctx, request);
+    if (!session) return jsonResponse({ error: "Not authenticated." }, 401);
+    if (session.role === "support_admin") {
+      return jsonResponse({ error: "FORBIDDEN: Finance or Super Admin role required." }, 403);
+    }
+    try {
+      const body = (await request.json()) as {
+        businessRegistrationFeeMinor?: number;
+        platformServiceFeeBps?: number;
+      };
+      if (typeof body.businessRegistrationFeeMinor !== "number") {
+        return jsonResponse(
+          { error: "businessRegistrationFeeMinor (number) is required." },
+          400
+        );
+      }
+      const updated = await ctx.runMutation(
+        internal.adminWebAuth.updateFinanceSettingsInternal,
+        {
+          businessRegistrationFeeMinor: body.businessRegistrationFeeMinor,
+          platformServiceFeeBps: body.platformServiceFeeBps,
+          adminUsername: session.username,
+        }
+      );
+      return jsonResponse({ ok: true, settings: updated });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Could not save finance settings." },
+        400
+      );
+    }
   }),
 });
 

@@ -1582,3 +1582,214 @@ export const listRestaurantTransactions = query({
     );
   },
 });
+
+
+/**
+ * Returns the live admin-configured Business Registration Fee (configurable
+ * in the Finance & Treasury or Super Admin Web Dashboard).
+ */
+export const getBusinessRegistrationFee = query({
+  args: {},
+  handler: async (ctx) => {
+    const row = await ctx.db
+      .query("platform_settings")
+      .withIndex("by_key", (q) => q.eq("key", "finance_config"))
+      .unique();
+    const feeMinor = row?.businessRegistrationFeeMinor ?? 0;
+    return {
+      businessRegistrationFeeMinor: feeMinor,
+      formattedFee: `NLe ${(feeMinor / 100).toFixed(2)}`,
+      currencyCode: row?.currencyCode ?? "SLE",
+      platformServiceFeeBps: row?.platformServiceFeeBps ?? 150,
+      isFree: feeMinor <= 0,
+    };
+  },
+});
+
+export const getBusinessRegistrationFeeInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const row = await ctx.db
+      .query("platform_settings")
+      .withIndex("by_key", (q) => q.eq("key", "finance_config"))
+      .unique();
+    return {
+      businessRegistrationFeeMinor: row?.businessRegistrationFeeMinor ?? 0,
+      currencyCode: row?.currencyCode ?? "SLE",
+    };
+  },
+});
+
+/**
+ * Initiates a Mobile Money (Orange Money m17, AfriMoney m18, Q Money m13) or
+ * Monime Hosted Checkout payment for the dynamic Business Registration Fee set
+ * by Finance / Super Admin.
+ */
+export const initiateBusinessRegistrationPayment = action({
+  args: {
+    businessName: v.string(),
+    paymentChannel: v.union(
+      v.literal("orange_money"),
+      v.literal("afrimoney"),
+      v.literal("q_money"),
+      v.literal("monime_checkout")
+    ),
+    customerPhoneNumber: v.optional(v.string()),
+    idempotencyKey: v.string(),
+  },
+  handler: async (ctx, args): Promise<Record<string, unknown>> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) {
+      throw new ConvexError("UNAUTHENTICATED: Please sign in with Google.");
+    }
+    const profile = await ctx.runQuery(
+      internal.payments.getProfileBySubjectInternal,
+      { authSubject: identity.subject }
+    );
+    if (!profile) {
+      throw new ConvexError("PROFILE_NOT_FOUND: Complete onboarding first.");
+    }
+
+    const cfg = (await ctx.runQuery(
+      internal.payments.getBusinessRegistrationFeeInternal,
+      {}
+    )) as { businessRegistrationFeeMinor: number; currencyCode: string };
+
+    if (cfg.businessRegistrationFeeMinor <= 0) {
+      return {
+        freeRegistration: true,
+        amountMinor: 0,
+        message: "Business registration is currently free on ChopPay.",
+      };
+    }
+
+    const monimeToken = getConfiguredEnv(process.env.MONIME_ACCESS_TOKEN);
+    const monimeSpaceId = getConfiguredEnv(process.env.MONIME_SPACE_ID);
+    const ref = `REG-${Date.now().toString(36).toUpperCase()}`;
+
+    if (!monimeToken || !monimeSpaceId) {
+      return {
+        mode: "dev_simulator",
+        transactionReference: ref,
+        amountMinor: cfg.businessRegistrationFeeMinor,
+        currencyCode: cfg.currencyCode,
+        paymentCode: `SIM-${ref.slice(-6)}`,
+      };
+    }
+
+    if (args.paymentChannel !== "monime_checkout") {
+      const providerId =
+        args.paymentChannel === "orange_money"
+          ? "m17"
+          : args.paymentChannel === "afrimoney"
+            ? "m18"
+            : "m13";
+      const cleanPhone = args.customerPhoneNumber
+        ? normalizeSierraLeonePhone(args.customerPhoneNumber)
+        : undefined;
+      const resp = await fetch("https://api.monime.io/v1/payment-codes", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${monimeToken}`,
+          "Monime-Space-Id": monimeSpaceId,
+          "Idempotency-Key": args.idempotencyKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: `ChopPay Business Registration — ${args.businessName.trim().slice(0, 40)}`,
+          mode: "one_time",
+          enable: true,
+          amount: {
+            currency: cfg.currencyCode,
+            value: cfg.businessRegistrationFeeMinor,
+          },
+          duration: "30m",
+          authorizedProviders: [providerId],
+          ...(cleanPhone ? { authorizedPhoneNumber: cleanPhone } : {}),
+          reference: ref,
+          metadata: {
+            transactionReference: ref,
+            paymentPurpose: "business_registration",
+            businessName: args.businessName.trim(),
+            profileId: String(profile._id),
+          },
+        }),
+      });
+      if (!resp.ok) {
+        throw new ConvexError(
+          `PAYMENT_PROVIDER_ERROR: Monime could not create ${args.paymentChannel} registration payment (${resp.status}).`
+        );
+      }
+      const data = (await resp.json()) as {
+        result?: { id?: string; ussdCode?: string; code?: string };
+        id?: string;
+        ussdCode?: string;
+        code?: string;
+      };
+      return {
+        mode: "monime",
+        transactionReference: ref,
+        amountMinor: cfg.businessRegistrationFeeMinor,
+        currencyCode: cfg.currencyCode,
+        channel: args.paymentChannel,
+        monimeProviderId: providerId,
+        paymentCode: data.result?.code ?? data.code ?? data.result?.id ?? data.id,
+        ussdCode: data.result?.ussdCode ?? data.ussdCode,
+      };
+    }
+
+    // Hosted Monime Checkout fallback
+    const returnUrl =
+      getConfiguredEnv(process.env.MONIME_CHECKOUT_RETURN_URL) ??
+      "https://lovely-hedgehog-598.convex.site/payments/return";
+    const resp = await fetch("https://api.monime.io/v1/checkout-sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${monimeToken}`,
+        "Monime-Space-Id": monimeSpaceId,
+        "Idempotency-Key": args.idempotencyKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: `ChopPay Business Registration — ${args.businessName.trim().slice(0, 40)}`,
+        successUrl: `${returnUrl}?status=submitted&ref=${encodeURIComponent(ref)}`,
+        cancelUrl: `${returnUrl}?status=cancelled&ref=${encodeURIComponent(ref)}`,
+        lineItems: [
+          {
+            type: "custom",
+            name: "ChopPay Business Registration Fee",
+            quantity: 1,
+            price: {
+              currency: cfg.currencyCode,
+              value: cfg.businessRegistrationFeeMinor,
+            },
+          },
+        ],
+        metadata: {
+          transactionReference: ref,
+          paymentPurpose: "business_registration",
+          businessName: args.businessName.trim(),
+          profileId: String(profile._id),
+        },
+      }),
+    });
+    if (!resp.ok) {
+      throw new ConvexError(
+        `PAYMENT_PROVIDER_ERROR: Monime could not create checkout session (${resp.status}).`
+      );
+    }
+    const data = (await resp.json()) as {
+      result?: { id?: string; redirectUrl?: string };
+      id?: string;
+      redirectUrl?: string;
+    };
+    return {
+      mode: "monime",
+      transactionReference: ref,
+      amountMinor: cfg.businessRegistrationFeeMinor,
+      currencyCode: cfg.currencyCode,
+      channel: "monime_checkout",
+      checkoutUrl: data.result?.redirectUrl ?? data.redirectUrl,
+    };
+  },
+});

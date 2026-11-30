@@ -1116,10 +1116,17 @@
         return '<span class="muted">—</span>';
       };
 
+      const subTag = (p) => {
+        if (typeof p.subscriptionDaysRemaining !== "number") return "";
+        return p.subscriptionDaysRemaining > 0
+          ? '<br/><span class="badge ok" style="margin-top:4px;">' + esc(p.subscriptionDaysRemaining) + ' / 30 days left</span>'
+          : '<br/><span class="badge warn" style="margin-top:4px;">Expired &bull; Renewal Due</span>';
+      };
+
       const recentDesktopRows = recent.map((p) =>
         '<tr>' +
           '<td><strong>' + esc(p.transactionReference) + '</strong><br/><span class="muted">' + new Date(p.createdAt).toLocaleString() + '</span></td>' +
-          '<td><span class="badge ok">' + esc(p.purpose) + '</span></td>' +
+          '<td><span class="badge ok">' + esc(p.purpose) + '</span>' + subTag(p) + '</td>' +
           '<td><strong>' + esc(p.restaurantName) + '</strong><br/><span class="muted">' + esc(p.customerName) + '</span></td>' +
           '<td>' + esc(String(p.paymentChannel || "").replace(/_/g, " ")) + '</td>' +
           '<td><strong>' + fmtNle(p.amountMinor) + '</strong></td>' +
@@ -1131,7 +1138,7 @@
       const recentMobileCards = recent.map((p) =>
         '<div class="m-card">' +
           '<div class="m-card-head">' +
-            '<div><div class="m-card-title">' + esc(p.restaurantName) + '</div><div class="m-card-sub">' + esc(p.transactionReference) + ' &bull; ' + esc(p.purpose) + '</div></div>' +
+            '<div><div class="m-card-title">' + esc(p.restaurantName) + '</div><div class="m-card-sub">' + esc(p.transactionReference) + ' &bull; ' + esc(p.purpose) + (typeof p.subscriptionDaysRemaining === "number" ? (' &bull; ' + (p.subscriptionDaysRemaining > 0 ? (p.subscriptionDaysRemaining + '/30d left') : 'Renewal Due')) : '') + '</div></div>' +
             badge(p.status) +
           '</div>' +
           '<div class="m-meta">' +
@@ -1155,10 +1162,10 @@
           ).join("") +
         '</div>' +
         '<div class="grid-kpi kpi-4">' +
-          '<div class="kpi"><div class="label">Today (24h)</div><div class="value">' + fmtNle(fin.horizons.day.earningsMinor) + '</div><div class="sub">Vol: ' + fmtNle(fin.horizons.day.volumeMinor) + '</div></div>' +
-          '<div class="kpi"><div class="label">Last 7 Days</div><div class="value">' + fmtNle(fin.horizons.week.earningsMinor) + '</div><div class="sub">Vol: ' + fmtNle(fin.horizons.week.volumeMinor) + '</div></div>' +
-          '<div class="kpi"><div class="label">Monthly (30d)</div><div class="value">' + fmtNle(fin.horizons.month.earningsMinor) + '</div><div class="sub">Vol: ' + fmtNle(fin.horizons.month.volumeMinor) + '</div></div>' +
-          '<div class="kpi"><div class="label">Annual (365d)</div><div class="value">' + fmtNle(fin.horizons.year.earningsMinor) + '</div><div class="sub">Vol: ' + fmtNle(fin.horizons.year.volumeMinor) + '</div></div>' +
+          '<div class="kpi"><div class="label">Today (00:00 GMT)</div><div class="value">' + fmtNle(fin.horizons.day.earningsMinor) + '</div><div class="sub">Orders: ' + fmtNle(fin.horizons.day.orderFeeMinor) + ' &bull; Subs: ' + fmtNle(fin.horizons.day.registrationMinor) + '</div></div>' +
+          '<div class="kpi"><div class="label">Last 7 Days</div><div class="value">' + fmtNle(fin.horizons.week.earningsMinor) + '</div><div class="sub">Orders: ' + fmtNle(fin.horizons.week.orderFeeMinor) + ' &bull; Subs: ' + fmtNle(fin.horizons.week.registrationMinor) + '</div></div>' +
+          '<div class="kpi"><div class="label">This Month</div><div class="value">' + fmtNle(fin.horizons.month.earningsMinor) + '</div><div class="sub">Orders: ' + fmtNle(fin.horizons.month.orderFeeMinor) + ' &bull; Subs: ' + fmtNle(fin.horizons.month.registrationMinor) + '</div></div>' +
+          '<div class="kpi"><div class="label">This Year</div><div class="value">' + fmtNle(fin.horizons.year.earningsMinor) + '</div><div class="sub">Orders: ' + fmtNle(fin.horizons.year.orderFeeMinor) + ' &bull; Subs: ' + fmtNle(fin.horizons.year.registrationMinor) + '</div></div>' +
         '</div>' +
         '<div class="split-grid">' +
           '<div class="panel">' +

@@ -917,15 +917,27 @@ export const getFinanceAnalyticsInternal = internalQuery({
     const range = args.range ?? "30d";
     const now = Date.now();
     const dayMs = 24 * 60 * 60 * 1000;
+    const nowDate = new Date(now);
+    const todayStartMs = Date.UTC(
+      nowDate.getUTCFullYear(),
+      nowDate.getUTCMonth(),
+      nowDate.getUTCDate()
+    );
+    const monthStartMs = Date.UTC(
+      nowDate.getUTCFullYear(),
+      nowDate.getUTCMonth(),
+      1
+    );
+    const yearStartMs = Date.UTC(nowDate.getUTCFullYear(), 0, 1);
     const cutoff =
       range === "1d"
-        ? now - dayMs
+        ? todayStartMs
         : range === "7d"
           ? now - 7 * dayMs
           : range === "30d"
-            ? now - 30 * dayMs
+            ? monthStartMs
             : range === "365d"
-              ? now - 365 * dayMs
+              ? yearStartMs
               : 0;
 
     const [payments, holds, settingsRow] = await Promise.all([
@@ -1027,10 +1039,16 @@ export const getFinanceAnalyticsInternal = internalQuery({
                 .first()
             : null;
         const isReg = p.transactionReference.startsWith("REG-");
+        const subCycleMs = 30 * dayMs;
+        const subExpiresAt = isReg ? p.createdAt + subCycleMs : undefined;
+        const subDaysRemaining =
+          isReg && p.status === "succeeded" && subExpiresAt
+            ? Math.max(0, Math.ceil((subExpiresAt - now) / dayMs))
+            : undefined;
         return {
           _id: p._id,
           transactionReference: p.transactionReference,
-          purpose: isReg ? "Business Registration" : p.tableSessionId ? "Table QR Bill" : "Food Order",
+          purpose: isReg ? "Monthly Subscription" : p.tableSessionId ? "Table QR Bill" : "Food Order",
           paymentMethodLabel: p.paymentMethodLabel,
           paymentChannel: p.paymentChannel ?? "monime_checkout",
           amountMinor: p.amountMinor,
@@ -1039,6 +1057,8 @@ export const getFinanceAnalyticsInternal = internalQuery({
           refundId: refundRow?._id,
           refundStatus: refundRow?.status,
           providerRefundId: refundRow?.providerRefundId,
+          subscriptionDaysRemaining: subDaysRemaining,
+          subscriptionExpiresAt: subExpiresAt,
           customerName: customer?.fullName ?? customer?.email ?? "User",
           restaurantName: restaurant?.name ?? (isReg ? p.paymentMethodLabel.replace(/^Business Registration — /, "") : "ChopPay"),
           createdAt: p.createdAt,
@@ -1046,24 +1066,28 @@ export const getFinanceAnalyticsInternal = internalQuery({
       })
     );
 
-    // Quick multi-horizon summary (Today / 7d / 30d / 1y)
-    const sumSince = (since: number) => ({
-      volumeMinor: payments
-        .filter((p) => p.status === "succeeded" && p.createdAt >= since)
-        .reduce((s, p) => s + p.amountMinor, 0),
-      earningsMinor:
-        holds
-          .filter((h) => h.createdAt >= since)
-          .reduce((s, h) => s + (h.platformFeeMinor ?? 0), 0) +
-        payments
-          .filter(
-            (p) =>
-              p.status === "succeeded" &&
-              p.createdAt >= since &&
-              p.transactionReference.startsWith("REG-")
-          )
+    // Quick multi-horizon summary (Today since 00:00 GMT / 7d / 30d / 1y)
+    const sumSince = (since: number) => {
+      const orderFeeMinor = holds
+        .filter((h) => h.createdAt >= since)
+        .reduce((s, h) => s + (h.platformFeeMinor ?? 0), 0);
+      const registrationMinor = payments
+        .filter(
+          (p) =>
+            p.status === "succeeded" &&
+            p.createdAt >= since &&
+            p.transactionReference.startsWith("REG-")
+        )
+        .reduce((s, p) => s + p.amountMinor, 0);
+      return {
+        volumeMinor: payments
+          .filter((p) => p.status === "succeeded" && p.createdAt >= since)
           .reduce((s, p) => s + p.amountMinor, 0),
-    });
+        orderFeeMinor,
+        registrationMinor,
+        earningsMinor: orderFeeMinor + registrationMinor,
+      };
+    };
 
     return {
       range,
@@ -1073,10 +1097,10 @@ export const getFinanceAnalyticsInternal = internalQuery({
       totalChopPayEarningsMinor,
       succeededCount: succeeded.length,
       horizons: {
-        day: sumSince(now - dayMs),
+        day: sumSince(todayStartMs),
         week: sumSince(now - 7 * dayMs),
-        month: sumSince(now - 30 * dayMs),
-        year: sumSince(now - 365 * dayMs),
+        month: sumSince(monthStartMs),
+        year: sumSince(yearStartMs),
       },
       channels: [
         { key: "orange_money", label: "Orange Money (m17)", amountMinor: channelTotals.orange_money, color: "#FF6B00" },

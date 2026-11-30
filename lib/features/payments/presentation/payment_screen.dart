@@ -9,6 +9,7 @@ import '../../../core/theme/choppay_colors.dart';
 import '../../../core/widgets/choppay_buttons.dart';
 import '../../../core/widgets/choppay_states.dart';
 import '../../../data/repositories/choppay_repository.dart';
+import '../../authentication/providers/auth_provider.dart';
 
 /// Complete Payment Selection, Initiation, Verification & Receipt Screen
 /// Supports:
@@ -71,6 +72,15 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
   String? _receiptNumber;
   String? _errorMsg;
   Timer? _pollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    final savedPhone = ref.read(authControllerProvider).profile?.phoneNumber?.trim();
+    if (savedPhone != null && savedPhone.isNotEmpty) {
+      _phoneCtrl.text = savedPhone;
+    }
+  }
 
   @override
   void dispose() {

@@ -978,10 +978,9 @@ export const initiatePayment = action({
             value: payment.amountMinor,
           },
           duration: "30m",
-          authorizedProviders: [providerId],
           ...(payment.customerPhoneNumber
             ? { authorizedPhoneNumber: payment.customerPhoneNumber }
-            : {}),
+            : { authorizedProviders: [providerId] }),
           reference: payment.transactionReference,
           metadata: {
             transactionReference: payment.transactionReference,
@@ -1822,8 +1821,9 @@ export const initiateBusinessRegistrationPayment = action({
             value: cfg.businessRegistrationFeeMinor,
           },
           duration: "30m",
-          authorizedProviders: [providerId],
-          ...(cleanPhone ? { authorizedPhoneNumber: cleanPhone } : {}),
+          ...(cleanPhone
+            ? { authorizedPhoneNumber: cleanPhone }
+            : { authorizedProviders: [providerId] }),
           reference: ref,
           metadata: {
             transactionReference: ref,

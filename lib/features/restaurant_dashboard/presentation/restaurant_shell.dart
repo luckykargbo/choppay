@@ -1686,15 +1686,40 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
                             if (mounted) setState(() {});
                           },
                         ),
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Delivery Charge'),
-                          subtitle: Text(
-                            r.deliveryFeeMinor <= 0
-                                ? 'Free Delivery (NLe 0.00)'
-                                : 'NLe ${(r.deliveryFeeMinor / 100).toStringAsFixed(2)} per delivery order',
-                          ),
-                          trailing: OutlinedButton.icon(
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Delivery Charge',
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      r.deliveryFeeMinor <= 0
+                                          ? 'Free Delivery (NLe 0.00)'
+                                          : 'NLe ${(r.deliveryFeeMinor / 100).toStringAsFixed(2)} per delivery order',
+                                      style: Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(88, 38),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 8,
+                                  ),
+                                ),
                             onPressed: () async {
                               final feeCtrl = TextEditingController(
                                 text: (r.deliveryFeeMinor / 100).toStringAsFixed(2),
@@ -1761,6 +1786,8 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
                             },
                             icon: const Icon(Icons.edit_outlined, size: 16),
                             label: const Text('Edit'),
+                          ),
+                            ],
                           ),
                         ),
                         SwitchListTile(
@@ -2616,6 +2643,13 @@ class _RestaurantPromotionsCardState
                 ),
               ),
               FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(104, 38),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                ),
                 onPressed: _openCreatePromoDialog,
                 icon: const Icon(Icons.add, size: 16),
                 label: const Text('New Code'),

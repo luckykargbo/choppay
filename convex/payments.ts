@@ -262,9 +262,20 @@ export const preparePayment = internalMutation({
         .filter((q) => q.eq(q.field("status"), "processing"))
         .first();
       if (inFlight) {
-        throw new ConvexError(
-          "PAYMENT_IN_PROGRESS: A payment is already processing for this order."
-        );
+        const tsNow = Date.now();
+        // Cancel stale abandoned processing attempt so the customer can retry or switch payment methods cleanly
+        await ctx.db.patch(inFlight._id, {
+          status: "cancelled",
+          failureReason: "Superseded by customer retry",
+          updatedAt: tsNow,
+        });
+        const oldTxn = await ctx.db
+          .query("transactions")
+          .withIndex("by_payment", (q) => q.eq("paymentId", inFlight._id))
+          .unique();
+        if (oldTxn) {
+          await ctx.db.patch(oldTxn._id, { status: "cancelled", updatedAt: tsNow });
+        }
       }
 
       restaurantId = order.restaurantId;

@@ -286,6 +286,9 @@ class OrderModel {
     required this.totalAmountMinor,
     required this.createdAt,
     this.deliveryAddress,
+    this.deliveryLatitude,
+    this.deliveryLongitude,
+    this.contactPhone,
     this.scheduledFor,
     this.customerName,
     this.deliveryConfirmationCode,
@@ -307,11 +310,19 @@ class OrderModel {
   final int totalAmountMinor;
   final int createdAt;
   final String? deliveryAddress;
+  final double? deliveryLatitude;
+  final double? deliveryLongitude;
+  final String? contactPhone;
   final int? scheduledFor;
   final String? customerName;
   final String? deliveryConfirmationCode;
   final String? escrowStatus;
   final List<Map<String, dynamic>> items;
+
+  String? get googleMapsPinUrl {
+    if (deliveryLatitude == null || deliveryLongitude == null) return null;
+    return 'https://www.google.com/maps/search/?api=1&query=${deliveryLatitude!.toStringAsFixed(6)},${deliveryLongitude!.toStringAsFixed(6)}';
+  }
 
   factory OrderModel.fromJson(Map<String, dynamic> json) {
     return OrderModel(
@@ -329,6 +340,9 @@ class OrderModel {
       totalAmountMinor: (json['totalAmountMinor'] as num?)?.toInt() ?? 0,
       createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
       deliveryAddress: json['deliveryAddress']?.toString(),
+      deliveryLatitude: (json['deliveryLatitude'] as num?)?.toDouble(),
+      deliveryLongitude: (json['deliveryLongitude'] as num?)?.toDouble(),
+      contactPhone: json['contactPhone']?.toString(),
       scheduledFor: (json['scheduledFor'] as num?)?.toInt(),
       customerName: json['customerName']?.toString(),
       deliveryConfirmationCode: json['deliveryConfirmationCode']?.toString(),

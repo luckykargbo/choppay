@@ -8,6 +8,7 @@ import '../../../core/widgets/choppay_buttons.dart';
 import '../../../data/repositories/choppay_repository.dart';
 import '../../authentication/providers/auth_provider.dart';
 import '../../cart/providers/cart_provider.dart';
+import 'location_picker_screen.dart';
 
 /// Screens 5.10 & 5.11 — Order Type Selection (Delivery / 1–3+ Day Pre-Order / Dine-In),
 /// Saved Address Auto-Fill, ChopPay Escrow Protection Notice & Checkout.
@@ -27,6 +28,8 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
   final _promoCtrl = TextEditingController();
   late DateTime _scheduledDateTime;
   bool _submitting = false;
+  double? _deliveryLat;
+  double? _deliveryLng;
   List<Map<String, dynamic>> _savedAddresses = const [];
 
   @override
@@ -116,6 +119,8 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         orderType: _orderType,
         deliveryAddress: needsDeliveryAddress ? _addressCtrl.text.trim() : null,
         deliveryCity: needsDeliveryAddress ? city : null,
+        deliveryLatitude: needsDeliveryAddress ? _deliveryLat : null,
+        deliveryLongitude: needsDeliveryAddress ? _deliveryLng : null,
         deliveryInstructions: _instructionsCtrl.text.trim(),
         contactPhone: _phoneCtrl.text.trim(),
         scheduledFor:
@@ -270,6 +275,40 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
               ),
               const SizedBox(height: 10),
             ],
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () async {
+                  final picked = await Navigator.of(context).push<PickedDeliveryLocation>(
+                    MaterialPageRoute(
+                      builder: (_) => LocationPickerScreen(
+                        initialLatitude: _deliveryLat,
+                        initialLongitude: _deliveryLng,
+                      ),
+                    ),
+                  );
+                  if (picked != null && mounted) {
+                    setState(() {
+                      _deliveryLat = picked.latitude;
+                      _deliveryLng = picked.longitude;
+                      _addressCtrl.text = picked.address;
+                    });
+                  }
+                },
+                icon: Icon(
+                  _deliveryLat != null
+                      ? Icons.gps_fixed_rounded
+                      : Icons.add_location_alt_outlined,
+                  color: ChopPayColors.primaryGreen,
+                ),
+                label: Text(
+                  _deliveryLat != null
+                      ? 'GPS Pin Attached (${_deliveryLat!.toStringAsFixed(4)}, ${_deliveryLng!.toStringAsFixed(4)}) • Change'
+                      : 'Pin My Live Location on Map (Optional)',
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
             TextField(
               controller: _addressCtrl,
               decoration: const InputDecoration(

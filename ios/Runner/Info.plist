@@ -12,6 +12,8 @@
 	<string>ChopPay uses the camera to scan restaurant table QR codes and photograph restaurant or food images.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>ChopPay accesses your photo library so restaurant owners can upload logos, cover photos, and meal images.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>ChopPay uses your live GPS location so you can pin your exact delivery address on the map for your dispatch rider.</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>https</string>

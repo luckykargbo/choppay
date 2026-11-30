@@ -447,6 +447,8 @@ export default defineSchema({
     totalAmountMinor: v.number(),
     deliveryAddress: v.optional(v.string()),
     deliveryCity: v.optional(v.string()),
+    deliveryLatitude: v.optional(v.number()),
+    deliveryLongitude: v.optional(v.number()),
     deliveryInstructions: v.optional(v.string()),
     contactPhone: v.optional(v.string()),
     scheduledFor: v.optional(v.number()), // Epoch ms for pre-orders

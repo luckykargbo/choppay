@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/media_upload_service.dart';
 import '../../../core/theme/choppay_colors.dart';
@@ -371,6 +373,71 @@ class _RestaurantOrdersTabState extends ConsumerState<_RestaurantOrdersTab> {
                             child: const Text('Reject'),
                           ),
                         ],
+                        if (o.googleMapsPinUrl != null)
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(120, 36),
+                            ),
+                            onPressed: () async {
+                              final uri = Uri.tryParse(o.googleMapsPinUrl!);
+                              if (uri != null) {
+                                await launchUrl(
+                                  uri,
+                                  mode: LaunchMode.externalApplication,
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.map_outlined, size: 16),
+                            label: const Text('Open GPS Map'),
+                          ),
+                        if (o.googleMapsPinUrl != null ||
+                            (o.deliveryAddress != null &&
+                                o.deliveryAddress!.trim().isNotEmpty))
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(130, 36),
+                            ),
+                            onPressed: () async {
+                              final buf = StringBuffer()
+                                ..writeln('ChopPay Delivery Dispatch')
+                                ..writeln('Order: ${o.orderReference}')
+                                ..writeln('Customer: ${o.customerName ?? "Customer"}');
+                              if (o.contactPhone != null &&
+                                  o.contactPhone!.trim().isNotEmpty) {
+                                buf.writeln('Phone: ${o.contactPhone}');
+                              }
+                              if (o.deliveryAddress != null &&
+                                  o.deliveryAddress!.trim().isNotEmpty) {
+                                buf.writeln('Address: ${o.deliveryAddress}');
+                              }
+                              if (o.googleMapsPinUrl != null) {
+                                buf.writeln('Live GPS Map: ${o.googleMapsPinUrl}');
+                              }
+                              final shareText = buf.toString().trim();
+                              await Clipboard.setData(
+                                ClipboardData(text: shareText),
+                              );
+                              final waUri = Uri.parse(
+                                'https://wa.me/?text=${Uri.encodeComponent(shareText)}',
+                              );
+                              if (await canLaunchUrl(waUri)) {
+                                await launchUrl(
+                                  waUri,
+                                  mode: LaunchMode.externalApplication,
+                                );
+                              } else if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Delivery GPS details copied! Paste into WhatsApp or SMS for your rider.',
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.share_location_rounded, size: 16),
+                            label: const Text('Share to Rider'),
+                          ),
                         if (o.status == 'confirmed')
                           ElevatedButton(
                             style: ElevatedButton.styleFrom(minimumSize: const Size(110, 36)),

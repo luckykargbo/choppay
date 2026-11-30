@@ -1730,6 +1730,9 @@ class _RestaurantSettingsTabState extends ConsumerState<_RestaurantSettingsTab> 
             },
           ),
 
+          // 1b. Restaurant Promo Codes & Discount Generator
+          _RestaurantPromotionsCard(restaurantId: widget.restaurantId),
+
           // 2. ChopPay Escrow Wallet, Held Balance & MoMo Payout Withdrawals
           Container(
             margin: const EdgeInsets.only(bottom: 16),
@@ -2351,6 +2354,263 @@ class _KpiCard extends StatelessWidget {
               fontWeight: FontWeight.w800,
               color: ChopPayColors.darkGreen,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+
+class _RestaurantPromotionsCard extends ConsumerStatefulWidget {
+  const _RestaurantPromotionsCard({required this.restaurantId});
+  final String restaurantId;
+
+  @override
+  ConsumerState<_RestaurantPromotionsCard> createState() =>
+      _RestaurantPromotionsCardState();
+}
+
+class _RestaurantPromotionsCardState
+    extends ConsumerState<_RestaurantPromotionsCard> {
+  Future<void> _openCreatePromoDialog() async {
+    final codeCtrl = TextEditingController();
+    final titleCtrl = TextEditingController(text: 'Customer Discount');
+    final valueCtrl = TextEditingController(text: '10');
+    final minOrderCtrl = TextEditingController(text: '0');
+    final daysCtrl = TextEditingController(text: '30');
+    String discountType = 'percentage';
+
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Create Promo Code'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: codeCtrl,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: InputDecoration(
+                    labelText: 'Promo Code * (e.g. LUNCH15)',
+                    suffixIcon: IconButton(
+                      tooltip: 'Auto-generate code',
+                      icon: const Icon(Icons.auto_awesome_outlined),
+                      onPressed: () {
+                        final suffix =
+                            (DateTime.now().millisecondsSinceEpoch % 9000 + 1000)
+                                .toString();
+                        codeCtrl.text = 'CHOP$suffix';
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Offer Title (e.g. Weekend 15% Off)',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: discountType,
+                  decoration: const InputDecoration(labelText: 'Discount Type'),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'percentage',
+                      child: Text('Percentage Off (%)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'fixed_minor',
+                      child: Text('Fixed Leone Off (NLe)'),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => discountType = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: valueCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: discountType == 'percentage'
+                        ? 'Discount Percentage (1 - 80%)'
+                        : 'Discount Amount (NLe)',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: minOrderCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Minimum Order (NLe, 0 = none)',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: daysCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Valid For (Days)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final code = codeCtrl.text.trim().toUpperCase();
+                final rawVal = double.tryParse(valueCtrl.text.trim()) ?? 0;
+                final rawMin = double.tryParse(minOrderCtrl.text.trim()) ?? 0;
+                final days = int.tryParse(daysCtrl.text.trim()) ?? 30;
+                if (code.length < 3 || rawVal <= 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Enter a 3+ character promo code and a valid discount.',
+                      ),
+                    ),
+                  );
+                  return;
+                }
+                try {
+                  await ref
+                      .read(chopPayRepositoryProvider)
+                      .createRestaurantPromotion(
+                        restaurantId: widget.restaurantId,
+                        title: titleCtrl.text.trim(),
+                        promoCode: code,
+                        discountType: discountType,
+                        discountValue: discountType == 'percentage'
+                            ? rawVal.round()
+                            : (rawVal * 100).round(),
+                        minimumOrderMinor: (rawMin * 100).round(),
+                        validDays: days,
+                      );
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(e.toString())),
+                    );
+                  }
+                }
+              },
+              child: const Text('Create Code'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (created == true && mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Promo code created and active!')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final repo = ref.read(chopPayRepositoryProvider);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: ChopPayColors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: ChopPayColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.local_offer_outlined,
+                  color: ChopPayColors.primaryGreen),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Promo Codes & Discounts',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              FilledButton.icon(
+                onPressed: _openCreatePromoDialog,
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('New Code'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Generate discount codes your customers can enter during checkout.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          FutureBuilder<List<Map<String, dynamic>>>(
+            future: repo.listRestaurantPromotions(widget.restaurantId),
+            builder: (context, snap) {
+              if (!snap.hasData) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: LinearProgressIndicator(),
+                );
+              }
+              final promos = snap.data!;
+              if (promos.isEmpty) {
+                return const Text(
+                  'No promo codes yet. Tap "New Code" to generate one.',
+                  style: TextStyle(color: ChopPayColors.textSecondary),
+                );
+              }
+              return Column(
+                children: promos.map((p) {
+                  final id = p['_id']?.toString() ?? '';
+                  final code = p['promoCode']?.toString() ?? '';
+                  final type = p['discountType']?.toString() ?? 'percentage';
+                  final val = (p['discountValue'] as num?)?.toInt() ?? 0;
+                  final active = p['isActive'] == true;
+                  final used = (p['redemptionCount'] as num?)?.toInt() ?? 0;
+                  final summary = type == 'percentage'
+                      ? '$val% OFF'
+                      : 'NLe ${(val / 100).toStringAsFixed(2)} OFF';
+                  return SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeThumbColor: ChopPayColors.primaryGreen,
+                    title: Text(
+                      '$code — $summary',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      '${p['title'] ?? ''} • Used $used time(s)',
+                    ),
+                    value: active,
+                    onChanged: (next) async {
+                      await repo.toggleRestaurantPromotion(
+                        restaurantId: widget.restaurantId,
+                        promotionId: id,
+                        isActive: next,
+                      );
+                      if (mounted) setState(() {});
+                    },
+                  );
+                }).toList(),
+              );
+            },
           ),
         ],
       ),

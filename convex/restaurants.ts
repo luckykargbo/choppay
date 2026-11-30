@@ -611,3 +611,121 @@ export const generateUploadUrl = mutation({
     return await ctx.storage.generateUploadUrl();
   },
 });
+
+// ================= RESTAURANT PROMO CODES & DISCOUNTS =================
+
+export const listRestaurantPromotions = query({
+  args: { restaurantId: v.id("restaurants") },
+  handler: async (ctx, args) => {
+    await requireRestaurantPermission(
+      ctx,
+      args.restaurantId,
+      "canEditRestaurantSettings"
+    );
+    const promos = await ctx.db
+      .query("promotions")
+      .withIndex("by_restaurant", (q) => q.eq("restaurantId", args.restaurantId))
+      .order("desc")
+      .collect();
+    return promos;
+  },
+});
+
+export const createRestaurantPromotion = mutation({
+  args: {
+    restaurantId: v.id("restaurants"),
+    title: v.string(),
+    description: v.optional(v.string()),
+    promoCode: v.string(),
+    discountType: v.union(v.literal("percentage"), v.literal("fixed_minor")),
+    discountValue: v.number(),
+    minimumOrderMinor: v.number(),
+    validDays: v.number(),
+    maxRedemptions: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const { profile } = await requireRestaurantPermission(
+      ctx,
+      args.restaurantId,
+      "canEditRestaurantSettings"
+    );
+    const code = args.promoCode.trim().toUpperCase().replace(/\s+/g, "");
+    if (code.length < 3 || code.length > 24 || !/^[A-Z0-9_-]+$/.test(code)) {
+      throw new ConvexError(
+        "VALIDATION_ERROR: Promo code must be 3-24 letters/numbers (e.g. LUNCH15)."
+      );
+    }
+    const existing = await ctx.db
+      .query("promotions")
+      .withIndex("by_promo_code", (q) => q.eq("promoCode", code))
+      .first();
+    if (existing && existing.restaurantId === args.restaurantId && existing.isActive) {
+      throw new ConvexError(
+        `CONFLICT: Promo code ${code} is already active for your restaurant.`
+      );
+    }
+    const cleanValue = Math.round(args.discountValue);
+    if (args.discountType === "percentage" && (cleanValue < 1 || cleanValue > 80)) {
+      throw new ConvexError(
+        "VALIDATION_ERROR: Percentage discount must be between 1% and 80%."
+      );
+    }
+    if (args.discountType === "fixed_minor" && (cleanValue < 100 || cleanValue > 5_000_000)) {
+      throw new ConvexError(
+        "VALIDATION_ERROR: Fixed discount must be between NLe 1.00 and NLe 50,000."
+      );
+    }
+    const cleanMin = Math.max(0, Math.round(args.minimumOrderMinor));
+    const cleanDays = Math.max(1, Math.min(365, Math.round(args.validDays)));
+    const now = Date.now();
+    const id = await ctx.db.insert("promotions", {
+      restaurantId: args.restaurantId,
+      title: args.title.trim() || `${code} Discount`,
+      description:
+        args.description?.trim() ||
+        (args.discountType === "percentage"
+          ? `Save ${cleanValue}% with code ${code}`
+          : `Save NLe ${(cleanValue / 100).toFixed(2)} with code ${code}`),
+      promoCode: code,
+      discountType: args.discountType,
+      discountValue: cleanValue,
+      minimumOrderMinor: cleanMin,
+      maxRedemptions:
+        args.maxRedemptions && args.maxRedemptions > 0
+          ? Math.round(args.maxRedemptions)
+          : undefined,
+      redemptionCount: 0,
+      startsAt: now,
+      endsAt: now + cleanDays * 24 * 60 * 60 * 1000,
+      isActive: true,
+      createdByProfileId: profile._id,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { id, promoCode: code };
+  },
+});
+
+export const toggleRestaurantPromotion = mutation({
+  args: {
+    restaurantId: v.id("restaurants"),
+    promotionId: v.id("promotions"),
+    isActive: v.boolean(),
+  },
+  handler: async (ctx, args) => {
+    await requireRestaurantPermission(
+      ctx,
+      args.restaurantId,
+      "canEditRestaurantSettings"
+    );
+    const promo = await ctx.db.get(args.promotionId);
+    if (!promo || promo.restaurantId !== args.restaurantId) {
+      throw new ConvexError("FORBIDDEN: Promotion not found for this restaurant.");
+    }
+    await ctx.db.patch(promo._id, {
+      isActive: args.isActive,
+      updatedAt: Date.now(),
+    });
+    return { promotionId: promo._id, isActive: args.isActive };
+  },
+});

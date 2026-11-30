@@ -314,6 +314,56 @@ class ChopPayRepository {
     });
   }
 
+  Future<List<Map<String, dynamic>>> listRestaurantPromotions(
+    String restaurantId,
+  ) async {
+    final res = await _convex.query('restaurants:listRestaurantPromotions', {
+      'restaurantId': restaurantId,
+    });
+    return (res as List<dynamic>)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> createRestaurantPromotion({
+    required String restaurantId,
+    required String title,
+    String? description,
+    required String promoCode,
+    required String discountType, // 'percentage' | 'fixed_minor'
+    required int discountValue,
+    required int minimumOrderMinor,
+    required int validDays,
+    int? maxRedemptions,
+  }) async {
+    final res = await _convex.mutation('restaurants:createRestaurantPromotion', {
+      'restaurantId': restaurantId,
+      'title': title,
+      if (description != null && description.trim().isNotEmpty)
+        'description': description.trim(),
+      'promoCode': promoCode,
+      'discountType': discountType,
+      'discountValue': discountValue,
+      'minimumOrderMinor': minimumOrderMinor,
+      'validDays': validDays,
+      if (maxRedemptions != null && maxRedemptions > 0)
+        'maxRedemptions': maxRedemptions,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<void> toggleRestaurantPromotion({
+    required String restaurantId,
+    required String promotionId,
+    required bool isActive,
+  }) async {
+    await _convex.mutation('restaurants:toggleRestaurantPromotion', {
+      'restaurantId': restaurantId,
+      'promotionId': promotionId,
+      'isActive': isActive,
+    });
+  }
+
   // ================= AI FOOD ASSISTANT =================
 
   Future<Map<String, dynamic>> askFoodAssistant({
